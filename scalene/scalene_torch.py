@@ -10,12 +10,9 @@ See https://github.com/plasma-umass/scalene/issues/908
 import contextlib
 import re
 import time
-from typing import Any, List
+from typing import Any, List, Tuple
 
 from scalene.scalene_library_profiler import ScaleneLibraryProfiler
-
-# Pre-compile the regex used for every stack frame.
-_FRAME_RE = re.compile(r"(.+)\((\d+)\):")
 
 # Check if PyTorch is available at import time
 _torch_available = False
@@ -65,18 +62,19 @@ class TorchProfiler(ScaleneLibraryProfiler):
     collecting representative profiling data across the full run.
     """
 
+    # Pre-compile the regex used for every stack frame.
+    _FRAME_RE = re.compile(r"(.+)\((\d+)\):")
+    _MAX_STACK_DEPTH = 10
+
     # Restart the profiler every N step() calls to flush accumulated
     # events.  With a ~10ms CPU sampling interval, 100 ≈ every ~1s.
     # Each restart briefly pauses recording while we swap profiler
     # instances.
     _STEP_INTERVAL: int = 100
 
-    # Only process events from every Nth restart window.  The expensive
-    # key_averages() + regex parsing dominates restart cost (~2.7s per
-    # window at 22k ops/s).  By processing only 1-in-N windows we cut
-    # that overhead proportionally while still getting representative
-    # profiling data across the full run.  Non-processed windows are
-    # still restarted to bound memory.
+    # Only process events from every Nth restart window to bound the cost
+    # of converting and attributing Kineto events. Non-processed windows
+    # are still restarted to bound memory.
     _PROCESS_EVERY: int = 5
 
     def __init__(self) -> None:
@@ -197,37 +195,79 @@ class TorchProfiler(ScaleneLibraryProfiler):
             return
 
         try:
-            events = prof.key_averages(group_by_stack_n=10)
-            for event in events:
-                # Get the stack trace for this event
-                if hasattr(event, "stack") and event.stack:
-                    # Stack is a list of strings like "filename(lineno): funcname"
-                    for frame_str in event.stack:
-                        # Parse the frame string: "filename(lineno): funcname"
-                        match = _FRAME_RE.match(frame_str)
-                        if match:
-                            filename = match.group(1)
-                            lineno = int(match.group(2))
-                            # Skip <string> entries (from interactive/exec)
-                            if filename != "<string>":
-                                # Attribute CPU time (in microseconds) to this line
-                                if hasattr(event, "cpu_time_total"):
-                                    self.line_times[filename][
-                                        lineno
-                                    ] += event.cpu_time_total
-                                # Attribute CUDA/GPU time if available
-                                # cuda_time_total is the total GPU kernel time in microseconds
-                                if self._gpu_enabled and hasattr(
-                                    event, "cuda_time_total"
-                                ):
-                                    cuda_time = event.cuda_time_total
-                                    if cuda_time > 0:
-                                        self.gpu_line_times[filename][
-                                            lineno
-                                        ] += cuda_time
+            kineto_results = prof.profiler.kineto_results
+            kineto_events = kineto_results.events()
+            profiler_api = _torch.autograd.profiler
+            cpu_stacks = {}
+            for event in kineto_events:
+                if event.device_type() != _torch.autograd.DeviceType.CPU:
+                    continue
+                name = event.name()
+                if event.is_python_function() or profiler_api._filter_name(name):
+                    continue
+                stack = tuple(
+                    frame
+                    for frame in event.stack()
+                    if profiler_api._filter_stack_entry(frame)
+                )[:self._MAX_STACK_DEPTH]
+                if stack:
+                    correlation_id = event.correlation_id()
+                    # Keep this stack so linked device events can be mapped back
+                    # to the Python lines that invoked the operator.
+                    cpu_stacks[correlation_id] = stack
+                    # Match stack-based attribution: each retained user frame
+                    # receives this operator's CPU time, not only the inner frame.
+                    self._add_line_time(
+                        self.line_times, stack, event.duration_ns() / 1000
+                    )
+
+            if self._gpu_enabled:
+                operator_ancestors = {}
+
+                # Kineto nests TorchOp nodes in this tree. Save ancestor IDs so a
+                # CUDA event linked to an operator can also be charged to its
+                # enclosing operators, preserving inclusive attribution.
+                def collect_operators(
+                    nodes: Any, ancestors: Tuple[int, ...] = ()
+                ) -> None:
+                    for node in nodes:
+                        current_ancestors = ancestors
+                        if node.tag.name == "TorchOp":
+                            current_ancestors += (node.correlation_id,)
+                            operator_ancestors[node.correlation_id] = current_ancestors
+                        collect_operators(node.children, current_ancestors)
+
+                collect_operators(kineto_results.experimental_event_tree())
+
+                for event in kineto_events:
+                    if event.device_type() == _torch.autograd.DeviceType.CPU:
+                        continue
+                    # This profiler enables CPU and CUDA activities; MPS timing
+                    # is collected separately. Link each CUDA event to its op,
+                    # then charge all ancestor stacks. One event may therefore
+                    # contribute to multiple Python lines (inclusive timings).
+                    duration_us = event.duration_ns() / 1000
+                    if duration_us <= 0:
+                        continue
+                    linked_id = event.linked_correlation_id()
+                    for operator_id in operator_ancestors.get(linked_id, (linked_id,)):
+                        stack = cpu_stacks.get(operator_id)
+                        if stack:
+                            self._add_line_time(
+                                self.gpu_line_times, stack, duration_us
+                            )
         except Exception:
             # Silently handle any errors during event processing
             pass
+
+    @classmethod
+    def _add_line_time(
+        cls, target: Any, stack: Tuple[str, ...], duration_us: float
+    ) -> None:
+        for frame_str in stack:
+            match = cls._FRAME_RE.match(frame_str)
+            if match and match.group(1) != "<string>":
+                target[match.group(1)][int(match.group(2))] += duration_us
 
     def step(self) -> None:
         """Periodically restart the profiler to bound memory usage.
