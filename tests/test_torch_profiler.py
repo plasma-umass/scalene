@@ -125,6 +125,43 @@ class TestTorchProfilerUnit:
 class TestTorchProfilerJIT:
     """Tests for JIT function profiling."""
 
+    def test_jit_pipeline_attributes_each_operation_line(self):
+        """Each Torch operation in a scripted function gets line timing."""
+        from pathlib import Path
+
+        from scalene.scalene_torch import TorchProfiler
+
+        def pipeline(a, b, bias):
+            product = torch.matmul(a, b)
+            shifted = product + bias
+            activated = torch.relu(shifted)
+            scaled = activated * 0.5
+            return scaled
+
+        scripted_pipeline = torch.jit.script(pipeline)
+        a = torch.ones(32, 32)
+        b = torch.ones(32, 32)
+        bias = torch.ones(32, 32)
+        first_line = pipeline.__code__.co_firstlineno
+        operation_lines = range(first_line + 1, first_line + 5)
+
+        profiler = TorchProfiler()
+        profiler.start()
+        for _ in range(20):
+            result = scripted_pipeline(a, b, bias)
+        profiler.stop()
+
+        source_file = str(Path(__file__).resolve())
+        file_lines = profiler.line_times.get(source_file, {})
+        missing_lines = [
+            line for line in operation_lines if file_lines.get(line, 0.0) <= 0.0
+        ]
+        assert not missing_lines, (
+            f"Missing timing for operation lines: {missing_lines}; "
+            f"captured lines: {file_lines}"
+        )
+        assert result.shape == a.shape
+
     def test_jit_function_internal_lines_captured(self):
         """Test that lines inside JIT functions are captured."""
         from scalene.scalene_torch import TorchProfiler

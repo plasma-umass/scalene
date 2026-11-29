@@ -203,13 +203,16 @@ class TorchProfiler(ScaleneLibraryProfiler):
                 if event.device_type() != _torch.autograd.DeviceType.CPU:
                     continue
                 name = event.name()
-                if event.is_python_function() or profiler_api._filter_name(name):
+                if profiler_api._filter_name(name) or (
+                    hasattr(event, "is_python_function")
+                    and event.is_python_function()
+                ):
                     continue
                 stack = tuple(
                     frame
                     for frame in event.stack()
                     if profiler_api._filter_stack_entry(frame)
-                )[:self._MAX_STACK_DEPTH]
+                )[: self._MAX_STACK_DEPTH]
                 if stack:
                     correlation_id = event.correlation_id()
                     # Keep this stack so linked device events can be mapped back
@@ -218,7 +221,7 @@ class TorchProfiler(ScaleneLibraryProfiler):
                     # Match stack-based attribution: each retained user frame
                     # receives this operator's CPU time, not only the inner frame.
                     self._add_line_time(
-                        self.line_times, stack, event.duration_ns() / 1000
+                        self.line_times, stack, self._event_duration_us(event)
                     )
 
             if self._gpu_enabled:
@@ -246,19 +249,25 @@ class TorchProfiler(ScaleneLibraryProfiler):
                     # is collected separately. Link each CUDA event to its op,
                     # then charge all ancestor stacks. One event may therefore
                     # contribute to multiple Python lines (inclusive timings).
-                    duration_us = event.duration_ns() / 1000
+                    duration_us = self._event_duration_us(event)
                     if duration_us <= 0:
                         continue
                     linked_id = event.linked_correlation_id()
                     for operator_id in operator_ancestors.get(linked_id, (linked_id,)):
-                        stack = cpu_stacks.get(operator_id)
-                        if stack:
+                        operator_stack = cpu_stacks.get(operator_id)
+                        if operator_stack:
                             self._add_line_time(
-                                self.gpu_line_times, stack, duration_us
+                                self.gpu_line_times, operator_stack, duration_us
                             )
         except Exception:
             # Silently handle any errors during event processing
             pass
+
+    @staticmethod
+    def _event_duration_us(event: Any) -> float:
+        if hasattr(event, "duration_us"):
+            return event.duration_us()
+        return event.duration_ns() / 1000
 
     @classmethod
     def _add_line_time(
