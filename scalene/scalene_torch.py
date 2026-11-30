@@ -204,8 +204,7 @@ class TorchProfiler(ScaleneLibraryProfiler):
                     continue
                 name = event.name()
                 if profiler_api._filter_name(name) or (
-                    hasattr(event, "is_python_function")
-                    and event.is_python_function()
+                    hasattr(event, "is_python_function") and event.is_python_function()
                 ):
                     continue
                 stack = tuple(
@@ -266,8 +265,8 @@ class TorchProfiler(ScaleneLibraryProfiler):
     @staticmethod
     def _event_duration_us(event: Any) -> float:
         if hasattr(event, "duration_us"):
-            return event.duration_us()
-        return event.duration_ns() / 1000
+            return float(event.duration_us())
+        return float(event.duration_ns()) / 1000
 
     @classmethod
     def _add_line_time(
