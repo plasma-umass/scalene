@@ -162,6 +162,114 @@ class TestTorchProfilerJIT:
         )
         assert result.shape == a.shape
 
+    # Keep a version of the attribution check that runs in CI without CUDA.
+    def test_jit_sum_matches_pytorch_line_times(self):
+        """Check nested sum timing and backward attribution on the sum line."""
+        from pathlib import Path
+
+        from scalene.scalene_torch import TorchProfiler
+
+        def loss(x):
+            return torch.sum(x)
+
+        scripted_loss = torch.jit.script(loss)
+        x = torch.ones(32, 32, requires_grad=True)
+        with torch.profiler.profile(
+            activities=[torch.profiler.ProfilerActivity.CPU], with_stack=True
+        ) as trace:
+            scripted_loss(x).backward()
+
+        profiler = TorchProfiler()
+        profiler._process_events_from(trace)
+        filename = str(Path(__file__).resolve())
+        line = loss.__code__.co_firstlineno + 1
+        location = f"{filename}({line}):"
+        events = [
+            event
+            for event in trace.events()
+            if not getattr(event, "is_python_function", False)
+            for frame in event.stack[:10]
+            if frame.startswith(location)
+        ]
+        assert any(event.scope == 1 for event in events), "Missing backward event"
+        expected = sum(event.cpu_time_total for event in events)
+        assert expected > 0
+        assert profiler.line_times[filename][line] == pytest.approx(expected)
+
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+    def test_jit_cuda_matmul_attributes_gpu_time_to_each_line(self):
+        """Compare attributed GPU time with forward and backward wall time."""
+        from inspect import getsourcelines
+        from pathlib import Path
+        from time import perf_counter
+
+        from scalene.scalene_torch import TorchProfiler
+
+        @torch.jit.ignore
+        def timestamp(tensor: torch.Tensor) -> float:
+            torch.cuda.synchronize(tensor.device)
+            return perf_counter()
+
+        def matmuls(small, medium, large, small_rhs, medium_rhs, large_rhs):
+            start = timestamp(small)
+            a = torch.mm(small, small_rhs)
+            after_small = timestamp(a)
+            b = torch.mm(medium, medium_rhs)
+            after_medium = timestamp(b)
+            c = torch.mm(large, large_rhs)
+            after_large = timestamp(c)
+
+            a.backward(small_rhs)
+            after_small_backward = timestamp(a)
+            b.backward(medium_rhs)
+            after_medium_backward = timestamp(b)
+            c.backward(large_rhs)
+            after_large_backward = timestamp(c)
+
+            forward = (
+                after_small - start,
+                after_medium - after_small,
+                after_large - after_medium,
+            )
+            backward = (
+                after_small_backward - after_large,
+                after_medium_backward - after_small_backward,
+                after_large_backward - after_medium_backward,
+            )
+            return forward, backward
+
+        scripted_matmuls = torch.jit.script(matmuls)
+        inputs = [
+            torch.ones(n, n, device="cuda", requires_grad=True)
+            for n in (2048, 4096, 8192)
+        ]
+        # Prepare the constant operands before tracing the matmul lines.
+        rhs = [matrix.detach() for matrix in inputs]
+
+        scripted_matmuls(*inputs, *rhs)  # warm up
+        for matrix in inputs:
+            matrix.grad = None
+
+        profiler = TorchProfiler()
+        profiler.start()
+        try:
+            forward_times, backward_times = scripted_matmuls(*inputs, *rhs)
+        finally:
+            profiler.stop()
+
+        source_file = str(Path(__file__).resolve())
+        source, first_line = getsourcelines(matmuls)
+        matmul_lines = [
+            line for line, text in enumerate(source, first_line) if "torch.mm(" in text
+        ]
+        gpu_times = [
+            profiler.get_gpu_line_time(source_file, line) for line in matmul_lines
+        ]
+        wall_times = [
+            forward + backward for forward, backward in zip(forward_times, backward_times)
+        ]
+        assert gpu_times == pytest.approx(wall_times, rel=0.05, abs=0)
+
     def test_jit_function_internal_lines_captured(self):
         """Test that lines inside JIT functions are captured."""
         from scalene.scalene_torch import TorchProfiler
@@ -221,6 +329,55 @@ class TestTorchProfilerJIT:
             assert torch.allclose(result, expected)
         finally:
             os.unlink(model_path)
+
+
+class TestTorchGPUAttribution:
+    @pytest.mark.parametrize("timing_field", ["device_time_total", "cuda_time_total"])
+    def test_attributes_gpu_event_time_to_its_source_line(self, timing_field):
+        from types import SimpleNamespace
+
+        from scalene.scalene_torch import TorchProfiler
+
+        event = SimpleNamespace(
+            stack=["example.py(10): matmul"],
+            cpu_time_total=20.0,
+            **{timing_field: 7.0},
+        )
+        profiler = TorchProfiler()
+        profiler._gpu_enabled = True
+        profiler._process_events_from(SimpleNamespace(events=lambda: [event]))
+
+        assert profiler.line_times["example.py"] == {10: 20.0}
+        assert profiler.gpu_line_times["example.py"] == {10: 7.0}
+
+    @pytest.mark.parametrize("legacy, expected", [(False, 30_000), (True, 50_000)])
+    def test_inclusive_gpu_time_counts_once_per_line(self, legacy, expected):
+        from types import SimpleNamespace
+
+        from scalene.scalene_torch import TorchProfiler
+
+        def gpu_event(duration, lines, parent=None, is_legacy=False):
+            return SimpleNamespace(
+                stack=[f"example.py({line}): matmul" for line in lines],
+                cpu_time_total=0.0,
+                device_time_total=duration,
+                cpu_parent=parent,
+                is_legacy=is_legacy,
+                is_async=False,
+            )
+
+        forward = gpu_event(10_000, [10])
+        backward = gpu_event(20_000, [10, 10], is_legacy=legacy)
+        intermediate = gpu_event(12_000, [], parent=backward)
+        first_child = gpu_event(12_000, [10, 11], parent=intermediate)
+        second_child = gpu_event(8_000, [10], parent=backward)
+        events = [first_child, second_child, forward, intermediate, backward]
+
+        profiler = TorchProfiler()
+        profiler._gpu_enabled = True
+        profiler._process_events_from(SimpleNamespace(events=lambda: events))
+
+        assert profiler.gpu_line_times["example.py"] == {10: expected, 11: 12_000}
 
 
 class TestTorchStatisticsIntegration:

@@ -10,7 +10,7 @@ See https://github.com/plasma-umass/scalene/issues/908
 import contextlib
 import re
 import time
-from typing import Any, List, Tuple
+from typing import Any
 
 from scalene.scalene_library_profiler import ScaleneLibraryProfiler
 
@@ -73,7 +73,7 @@ class TorchProfiler(ScaleneLibraryProfiler):
     _STEP_INTERVAL: int = 100
 
     # Only process events from every Nth restart window to bound the cost
-    # of converting and attributing Kineto events. Non-processed windows
+    # of converting and attributing PyTorch events. Non-processed windows
     # are still restarted to bound memory.
     _PROCESS_EVERY: int = 5
 
@@ -83,7 +83,7 @@ class TorchProfiler(ScaleneLibraryProfiler):
         self._gpu_enabled: bool = False
         self._step_count: int = 0
         self._restart_count: int = 0
-        self._activities: List[Any] = []
+        self._activities: list[Any] = []
         # MPS (Apple Silicon GPU) timing
         self._mps_enabled: bool = False
         self._mps_start_time: float = 0.0
@@ -195,87 +195,54 @@ class TorchProfiler(ScaleneLibraryProfiler):
             return
 
         try:
-            kineto_results = prof.profiler.kineto_results
-            kineto_events = kineto_results.events()
-            profiler_api = _torch.autograd.profiler
-            cpu_stacks = {}
-            for event in kineto_events:
-                if event.device_type() != _torch.autograd.DeviceType.CPU:
+            gpu_timings: dict[int, tuple[Any, float, set[tuple[str, int]]]] = {}
+            # PyTorch already resolves duplicates, backward stacks, and CUDA timing.
+            for event in prof.events():
+                if not event.stack or getattr(event, "is_python_function", False):
                     continue
-                name = event.name()
-                if profiler_api._filter_name(name) or (
-                    hasattr(event, "is_python_function") and event.is_python_function()
-                ):
-                    continue
-                stack = tuple(
-                    frame
-                    for frame in event.stack()
-                    if profiler_api._filter_stack_entry(frame)
-                )[: self._MAX_STACK_DEPTH]
-                if stack:
-                    correlation_id = event.correlation_id()
-                    # Keep this stack so linked device events can be mapped back
-                    # to the Python lines that invoked the operator.
-                    cpu_stacks[correlation_id] = stack
-                    # Match stack-based attribution: each retained user frame
-                    # receives this operator's CPU time, not only the inner frame.
-                    self._add_line_time(
-                        self.line_times, stack, self._event_duration_us(event)
-                    )
 
-            if self._gpu_enabled:
-                operator_ancestors = {}
+                cpu_time = event.cpu_time_total
+                gpu_time: float | None = None
+                if self._gpu_enabled:
+                    gpu_time = getattr(event, "device_time_total", None)
+                    if gpu_time is None:
+                        # Older PyTorch versions use the CUDA-specific name.
+                        gpu_time = getattr(event, "cuda_time_total", None)
 
-                # Kineto nests TorchOp nodes in this tree. Save ancestor IDs so a
-                # CUDA event linked to an operator can also be charged to its
-                # enclosing operators, preserving inclusive attribution.
-                def collect_operators(
-                    nodes: Any, ancestors: Tuple[int, ...] = ()
-                ) -> None:
-                    for node in nodes:
-                        current_ancestors = ancestors
-                        if node.tag.name == "TorchOp":
-                            current_ancestors += (node.correlation_id,)
-                            operator_ancestors[node.correlation_id] = current_ancestors
-                        collect_operators(node.children, current_ancestors)
-
-                collect_operators(kineto_results.experimental_event_tree())
-
-                for event in kineto_events:
-                    if event.device_type() == _torch.autograd.DeviceType.CPU:
+                gpu_lines: set[tuple[str, int]] = set()
+                for frame in event.stack[: self._MAX_STACK_DEPTH]:
+                    match = self._FRAME_RE.match(frame)
+                    if match is None or match[1] == "<string>":
                         continue
-                    # This profiler enables CPU and CUDA activities; MPS timing
-                    # is collected separately. Link each CUDA event to its op,
-                    # then charge all ancestor stacks. One event may therefore
-                    # contribute to multiple Python lines (inclusive timings).
-                    duration_us = self._event_duration_us(event)
-                    if duration_us <= 0:
-                        continue
-                    linked_id = event.linked_correlation_id()
-                    for operator_id in operator_ancestors.get(linked_id, (linked_id,)):
-                        operator_stack = cpu_stacks.get(operator_id)
-                        if operator_stack:
-                            self._add_line_time(
-                                self.gpu_line_times, operator_stack, duration_us
-                            )
+                    filename, line = match[1], int(match[2])
+                    if cpu_time > 0:
+                        self.line_times[filename][line] += cpu_time
+                    if gpu_time is not None and gpu_time > 0:
+                        gpu_lines.add((filename, line))
+                if gpu_lines and gpu_time is not None:
+                    gpu_timings[id(event)] = event, gpu_time, gpu_lines
+
+            for event, gpu_time, gpu_lines in gpu_timings.values():
+                lines = gpu_lines.copy()
+                parent = getattr(event, "cpu_parent", None)
+                while parent is not None and lines:
+                    # Legacy and asynchronous ranges don't sum their children's times.
+                    if (
+                        parent.is_legacy
+                        or parent.is_async
+                        or not getattr(parent, "use_device", True)
+                    ):
+                        break
+                    parent_timing = gpu_timings.get(id(parent))
+                    if parent_timing is not None:
+                        _, _, parent_lines = parent_timing
+                        lines.difference_update(parent_lines)
+                    parent = parent.cpu_parent
+                for filename, line in lines:
+                    self.gpu_line_times[filename][line] += gpu_time
         except Exception:
             # Silently handle any errors during event processing
             pass
-
-    @staticmethod
-    def _event_duration_us(event: Any) -> float:
-        if hasattr(event, "duration_us"):
-            return float(event.duration_us())
-        return float(event.duration_ns()) / 1000
-
-    @classmethod
-    def _add_line_time(
-        cls, target: Any, stack: Tuple[str, ...], duration_us: float
-    ) -> None:
-        for frame_str in stack:
-            match = cls._FRAME_RE.match(frame_str)
-            if match and match.group(1) != "<string>":
-                target[match.group(1)][int(match.group(2))] += duration_us
 
     def step(self) -> None:
         """Periodically restart the profiler to bound memory usage.
