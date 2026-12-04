@@ -239,9 +239,11 @@ class TestTorchProfilerJIT:
             return forward, backward
 
         scripted_matmuls = torch.jit.script(matmuls)
+        # Use operations long enough that launch and synchronization overhead
+        # is small relative to the measured GPU time.
         inputs = [
             torch.ones(n, n, device="cuda", requires_grad=True)
-            for n in (2048, 4096, 8192)
+            for n in (6144, 7168, 8192)
         ]
         # Prepare the constant operands before tracing the matmul lines.
         rhs = [matrix.detach() for matrix in inputs]
@@ -452,6 +454,60 @@ class TestTorchStatisticsIntegration:
 
 class TestTorchJSONOutput:
     """Tests for torch timing in JSON output."""
+
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+    def test_json_attributes_gpu_time_to_scripted_matmul_lines(self, tmp_path):
+        """Report per-line GPU percentages for two TorchScript matmuls."""
+        import json
+        import subprocess
+        import sys
+        from textwrap import dedent
+
+        script = tmp_path / "cuda_matmuls.py"
+        script.write_text(
+            dedent("""\
+                import torch
+
+                @torch.jit.script
+                def matmuls(small, large):
+                    small_result = torch.mm(small, small)
+                    large_result = torch.mm(large, large)
+                    return small_result, large_result
+
+                small = torch.ones(1024, 1024, device="cuda")
+                large = torch.ones(3072, 3072, device="cuda")
+                for _ in range(20):
+                    matmuls(small, large)
+                    torch.cuda.synchronize()
+                """),
+            encoding="utf-8",
+        )
+        report = tmp_path / "profile.json"
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "scalene",
+                "run",
+                "--gpu",
+                "-o",
+                str(report),
+                str(script),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert result.returncode == 0 and report.is_file(), result.stderr
+
+        profile = json.loads(report.read_text(encoding="utf-8"))
+        assert profile["gpu"]
+        lines = profile["files"][str(script.resolve())]["lines"]
+        gpu_percent = {line["line"].strip(): line["n_gpu_percent"] for line in lines}
+
+        small_percent = gpu_percent["small_result = torch.mm(small, small)"]
+        large_percent = gpu_percent["large_result = torch.mm(large, large)"]
+        assert 0 < small_percent < large_percent <= 100
 
     def test_json_includes_torch_timing_lines(self):
         """Test that lines with only torch timing are included in output."""
