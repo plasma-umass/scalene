@@ -125,6 +125,153 @@ class TestTorchProfilerUnit:
 class TestTorchProfilerJIT:
     """Tests for JIT function profiling."""
 
+    def test_jit_pipeline_attributes_each_operation_line(self):
+        """Each Torch operation in a scripted function gets line timing."""
+        from pathlib import Path
+
+        from scalene.scalene_torch import TorchProfiler
+
+        def pipeline(a, b, bias):
+            product = torch.matmul(a, b)
+            shifted = product + bias
+            activated = torch.relu(shifted)
+            scaled = activated * 0.5
+            return scaled
+
+        scripted_pipeline = torch.jit.script(pipeline)
+        a = torch.ones(32, 32)
+        b = torch.ones(32, 32)
+        bias = torch.ones(32, 32)
+        first_line = pipeline.__code__.co_firstlineno
+        operation_lines = range(first_line + 1, first_line + 5)
+
+        profiler = TorchProfiler()
+        profiler.start()
+        for _ in range(20):
+            result = scripted_pipeline(a, b, bias)
+        profiler.stop()
+
+        source_file = str(Path(__file__).resolve())
+        file_lines = profiler.line_times.get(source_file, {})
+        missing_lines = [
+            line for line in operation_lines if file_lines.get(line, 0.0) <= 0.0
+        ]
+        assert not missing_lines, (
+            f"Missing timing for operation lines: {missing_lines}; "
+            f"captured lines: {file_lines}"
+        )
+        assert result.shape == a.shape
+
+    # Keep a version of the attribution check that runs in CI without CUDA.
+    def test_jit_sum_matches_pytorch_line_times(self):
+        """Check nested sum timing and backward attribution on the sum line."""
+        from pathlib import Path
+
+        from scalene.scalene_torch import TorchProfiler
+
+        def loss(x):
+            return torch.sum(x)
+
+        scripted_loss = torch.jit.script(loss)
+        x = torch.ones(32, 32, requires_grad=True)
+        with torch.profiler.profile(
+            activities=[torch.profiler.ProfilerActivity.CPU], with_stack=True
+        ) as trace:
+            scripted_loss(x).backward()
+
+        profiler = TorchProfiler()
+        profiler._process_events_from(trace)
+        filename = str(Path(__file__).resolve())
+        line = loss.__code__.co_firstlineno + 1
+        location = f"{filename}({line}):"
+        events = [
+            event
+            for event in trace.events()
+            if not getattr(event, "is_python_function", False)
+            for frame in event.stack[:10]
+            if frame.startswith(location)
+        ]
+        assert any(event.scope == 1 for event in events), "Missing backward event"
+        expected = sum(event.cpu_time_total for event in events)
+        assert expected > 0
+        assert profiler.line_times[filename][line] == pytest.approx(expected)
+
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+    def test_jit_cuda_matmul_attributes_gpu_time_to_each_line(self):
+        """Compare attributed GPU time with forward and backward wall time."""
+        from inspect import getsourcelines
+        from pathlib import Path
+        from time import perf_counter
+
+        from scalene.scalene_torch import TorchProfiler
+
+        @torch.jit.ignore
+        def timestamp(tensor: torch.Tensor) -> float:
+            torch.cuda.synchronize(tensor.device)
+            return perf_counter()
+
+        def matmuls(small, medium, large, small_rhs, medium_rhs, large_rhs):
+            start = timestamp(small)
+            a = torch.mm(small, small_rhs)
+            after_small = timestamp(a)
+            b = torch.mm(medium, medium_rhs)
+            after_medium = timestamp(b)
+            c = torch.mm(large, large_rhs)
+            after_large = timestamp(c)
+
+            a.backward(small_rhs)
+            after_small_backward = timestamp(a)
+            b.backward(medium_rhs)
+            after_medium_backward = timestamp(b)
+            c.backward(large_rhs)
+            after_large_backward = timestamp(c)
+
+            forward = (
+                after_small - start,
+                after_medium - after_small,
+                after_large - after_medium,
+            )
+            backward = (
+                after_small_backward - after_large,
+                after_medium_backward - after_small_backward,
+                after_large_backward - after_medium_backward,
+            )
+            return forward, backward
+
+        scripted_matmuls = torch.jit.script(matmuls)
+        # Use operations long enough that launch and synchronization overhead
+        # is small relative to the measured GPU time.
+        inputs = [
+            torch.ones(n, n, device="cuda", requires_grad=True)
+            for n in (6144, 7168, 8192)
+        ]
+        # Prepare the constant operands before tracing the matmul lines.
+        rhs = [matrix.detach() for matrix in inputs]
+
+        scripted_matmuls(*inputs, *rhs)  # warm up
+        for matrix in inputs:
+            matrix.grad = None
+
+        profiler = TorchProfiler()
+        profiler.start()
+        try:
+            forward_times, backward_times = scripted_matmuls(*inputs, *rhs)
+        finally:
+            profiler.stop()
+
+        source_file = str(Path(__file__).resolve())
+        source, first_line = getsourcelines(matmuls)
+        matmul_lines = [
+            line for line, text in enumerate(source, first_line) if "torch.mm(" in text
+        ]
+        gpu_times = [
+            profiler.get_gpu_line_time(source_file, line) for line in matmul_lines
+        ]
+        wall_times = [
+            forward + backward for forward, backward in zip(forward_times, backward_times)
+        ]
+        assert gpu_times == pytest.approx(wall_times, rel=0.05, abs=0)
+
     def test_jit_function_internal_lines_captured(self):
         """Test that lines inside JIT functions are captured."""
         from scalene.scalene_torch import TorchProfiler
@@ -184,6 +331,55 @@ class TestTorchProfilerJIT:
             assert torch.allclose(result, expected)
         finally:
             os.unlink(model_path)
+
+
+class TestTorchGPUAttribution:
+    @pytest.mark.parametrize("timing_field", ["device_time_total", "cuda_time_total"])
+    def test_attributes_gpu_event_time_to_its_source_line(self, timing_field):
+        from types import SimpleNamespace
+
+        from scalene.scalene_torch import TorchProfiler
+
+        event = SimpleNamespace(
+            stack=["example.py(10): matmul"],
+            cpu_time_total=20.0,
+            **{timing_field: 7.0},
+        )
+        profiler = TorchProfiler()
+        profiler._gpu_enabled = True
+        profiler._process_events_from(SimpleNamespace(events=lambda: [event]))
+
+        assert profiler.line_times["example.py"] == {10: 20.0}
+        assert profiler.gpu_line_times["example.py"] == {10: 7.0}
+
+    @pytest.mark.parametrize("legacy, expected", [(False, 30_000), (True, 50_000)])
+    def test_inclusive_gpu_time_counts_once_per_line(self, legacy, expected):
+        from types import SimpleNamespace
+
+        from scalene.scalene_torch import TorchProfiler
+
+        def gpu_event(duration, lines, parent=None, is_legacy=False):
+            return SimpleNamespace(
+                stack=[f"example.py({line}): matmul" for line in lines],
+                cpu_time_total=0.0,
+                device_time_total=duration,
+                cpu_parent=parent,
+                is_legacy=is_legacy,
+                is_async=False,
+            )
+
+        forward = gpu_event(10_000, [10])
+        backward = gpu_event(20_000, [10, 10], is_legacy=legacy)
+        intermediate = gpu_event(12_000, [], parent=backward)
+        first_child = gpu_event(12_000, [10, 11], parent=intermediate)
+        second_child = gpu_event(8_000, [10], parent=backward)
+        events = [first_child, second_child, forward, intermediate, backward]
+
+        profiler = TorchProfiler()
+        profiler._gpu_enabled = True
+        profiler._process_events_from(SimpleNamespace(events=lambda: events))
+
+        assert profiler.gpu_line_times["example.py"] == {10: expected, 11: 12_000}
 
 
 class TestTorchStatisticsIntegration:
@@ -258,6 +454,60 @@ class TestTorchStatisticsIntegration:
 
 class TestTorchJSONOutput:
     """Tests for torch timing in JSON output."""
+
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+    def test_json_attributes_gpu_time_to_scripted_matmul_lines(self, tmp_path):
+        """Report per-line GPU percentages for two TorchScript matmuls."""
+        import json
+        import subprocess
+        import sys
+        from textwrap import dedent
+
+        script = tmp_path / "cuda_matmuls.py"
+        script.write_text(
+            dedent("""\
+                import torch
+
+                @torch.jit.script
+                def matmuls(small, large):
+                    small_result = torch.mm(small, small)
+                    large_result = torch.mm(large, large)
+                    return small_result, large_result
+
+                small = torch.ones(1024, 1024, device="cuda")
+                large = torch.ones(3072, 3072, device="cuda")
+                for _ in range(20):
+                    matmuls(small, large)
+                    torch.cuda.synchronize()
+                """),
+            encoding="utf-8",
+        )
+        report = tmp_path / "profile.json"
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "scalene",
+                "run",
+                "--gpu",
+                "-o",
+                str(report),
+                str(script),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert result.returncode == 0 and report.is_file(), result.stderr
+
+        profile = json.loads(report.read_text(encoding="utf-8"))
+        assert profile["gpu"]
+        lines = profile["files"][str(script.resolve())]["lines"]
+        gpu_percent = {line["line"].strip(): line["n_gpu_percent"] for line in lines}
+
+        small_percent = gpu_percent["small_result = torch.mm(small, small)"]
+        large_percent = gpu_percent["large_result = torch.mm(large, large)"]
+        assert 0 < small_percent < large_percent <= 100
 
     def test_json_includes_torch_timing_lines(self):
         """Test that lines with only torch timing are included in output."""
