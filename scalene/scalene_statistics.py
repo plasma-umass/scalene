@@ -943,7 +943,17 @@ class ScaleneStatistics:
                 self.cpu_stats.core_utilization.update(x.cpu_stats.core_utilization)
                 self.elapsed_time = max(self.elapsed_time, x.elapsed_time)
                 self.memory_stats.alloc_samples += x.memory_stats.alloc_samples
-                self.stacks.update(x.stacks)
+                for stk, sstats in x.stacks.items():
+                    if stk in self.stacks:
+                        prev = self.stacks[stk]
+                        self.stacks[stk] = StackStats(
+                            prev.count + sstats.count,
+                            prev.python_time + sstats.python_time,
+                            prev.c_time + sstats.c_time,
+                            prev.cpu_samples + sstats.cpu_samples,
+                        )
+                    else:
+                        self.stacks[stk] = sstats
                 for stk, hits in x.native_stacks.items():
                     self.native_stacks[stk] += hits
                 for cstk, chits in x.combined_stacks.items():
