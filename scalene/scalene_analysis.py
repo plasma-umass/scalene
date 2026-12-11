@@ -239,9 +239,8 @@ class ScaleneAnalysis:
         with contextlib.suppress(Exception):
             from IPython import get_ipython
 
-            get_ipython()  # type: ignore[no-untyped-call,unused-ignore]
-            # The above line will fail if not running in a notebook,
-            # in which case we return the original source unchanged.
+            if get_ipython() is None:  # type: ignore[no-untyped-call,unused-ignore]
+                return source
             # Regular expression to match and replace magic commands with comments
             source = re.sub(r"(^\s*)%{1,2}(\w+)", r"\1# \2", source, flags=re.MULTILINE)
         return source
