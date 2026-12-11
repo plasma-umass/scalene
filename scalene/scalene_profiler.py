@@ -1036,10 +1036,9 @@ class Scalene:
                     suspended = snapshot
 
             # Process this CPU sample.
-            frames = compute_frames_to_record(Scalene._should_trace)
             Scalene._process_cpu_sample(
                 signum,
-                frames,
+                compute_frames_to_record(Scalene._should_trace),
                 now,
                 gpu_load,
                 gpu_mem_used,
