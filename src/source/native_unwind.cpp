@@ -233,7 +233,29 @@ using ResumeSamplingFn = void (*)(int);
 std::atomic<SuspendSamplingFn> g_suspend_sampling{nullptr};
 std::atomic<ResumeSamplingFn> g_resume_sampling{nullptr};
 
+// libscalene's EINTR-retry interposer (eintr_retry.hpp) retries a wait that
+// Scalene's timer interrupted only if setitimer was called since the wait
+// began, meaning Scalene's Python handler ran and re-armed the timer. The
+// re-arms in this file happen while that handler is still pending, so they
+// go through libscalene's untracked setitimer, or the interposer would retry
+// Python-level waits (select.poll() and friends) without ever letting
+// CPython run the handler -- and a program waiting there for its own timer
+// signal, which that handler delivers, would hang.
+using SetitimerFn = int (*)(int, const struct itimerval*, struct itimerval*);
+std::atomic<SetitimerFn> g_untracked_setitimer{nullptr};
+
+int untracked_setitimer(int which, const struct itimerval* nv) {
+  SetitimerFn fn = g_untracked_setitimer.load(std::memory_order_acquire);
+  // Without libscalene (CPU-only profiling) nothing interposes setitimer.
+  return fn != nullptr ? fn(which, nv, nullptr) : setitimer(which, nv, nullptr);
+}
+
 void resolve_sampling_hooks() {
+  if (g_untracked_setitimer.load(std::memory_order_acquire) == nullptr) {
+    g_untracked_setitimer.store(reinterpret_cast<SetitimerFn>(dlsym(
+                                    RTLD_DEFAULT, "scalene_setitimer_untracked")),
+                                std::memory_order_release);
+  }
   if (g_suspend_sampling.load(std::memory_order_acquire) != nullptr) return;
   auto suspend = reinterpret_cast<SuspendSamplingFn>(
       dlsym(RTLD_DEFAULT, "scalene_suspend_sampling"));
@@ -342,6 +364,17 @@ struct sigaction g_prev_action[NSIG];
 //
 // Only the earliest arrival since the last consume is kept.
 std::atomic<int> g_arrival_pending{0};
+#if SCALENE_UNWIND_AVAILABLE
+// Set by the one handler invocation that owns the pending arrival, with a
+// single exchange, cleared by consume_arrival(). A process-directed signal
+// can be delivered to any thread, so two handler invocations can overlap
+// (the second timer expiry lands on another thread while the first runs on
+// the main thread, or the first is preempted mid-handler). Checking
+// g_arrival_pending and then setting it let both see "none pending": a
+// SIGALRM reload was recorded as a second arrival, and the earliest-arrival
+// times could be overwritten by a later one.
+std::atomic<int> g_arrival_claimed{0};
+#endif
 std::atomic<int64_t> g_arrival_wall_ns{0};
 std::atomic<int64_t> g_arrival_cpu_ns{0};
 // Stack capture into g_ring is opt-in (--stacks); timestamps are not.
@@ -534,7 +567,7 @@ void rearm_cpu_timer() {
       std::memset(&timer, 0, sizeof(timer));
       timer.it_value.tv_sec = us / 1000000;
       timer.it_value.tv_usec = us % 1000000;
-      setitimer(ITIMER_VIRTUAL, &timer, nullptr);
+      untracked_setitimer(ITIMER_VIRTUAL, &timer);
     }
   }
   errno = saved_errno;
@@ -556,19 +589,43 @@ void scalene_extra_arrival(int /*sig*/, siginfo_t* /*si*/, void* /*uc*/) {
   if (k >= 0 && k + 1 < kMaxArrivals) rearm_cpu_timer();
 }
 
+// Chain to the previously installed handler so CPython's pending-signal
+// dispatch (which eventually invokes the Python-level cpu_signal_handler)
+// still runs. Without this, our Python handler would never fire.
+void chain_to_previous(int sig, siginfo_t* si, void* ucontext) {
+  struct sigaction* prev = &g_prev_action[sig];
+  if (prev->sa_flags & SA_SIGINFO) {
+    if (prev->sa_sigaction) prev->sa_sigaction(sig, si, ucontext);
+  } else if (prev->sa_handler != SIG_IGN && prev->sa_handler != SIG_DFL) {
+    prev->sa_handler(sig);
+  }
+}
+
 void scalene_signal_unwinder(int sig, siginfo_t* si, void* ucontext) {
   g_handler_invocations.fetch_add(1, std::memory_order_relaxed);
 
+  // Wall-clock mode: Scalene's one-shot SIGALRM timer reloads every second
+  // until its Python handler re-arms it (CPU_TIMER_BACKUP_INTERVAL in
+  // scalene_signal_manager.py). A reload while the sample is still pending
+  // isn't another sample -- the CPU-time timer records those -- but it
+  // interrupts a wait that the first signal missed (it landed just before
+  // the wait began), so CPython runs the handler instead of sleeping forever.
+  int64_t wall = clock_ns(CLOCK_MONOTONIC);
+  int64_t cpu = clock_ns(CLOCK_PROCESS_CPUTIME_ID);
+  bool first = g_arrival_claimed.exchange(1, std::memory_order_acq_rel) == 0;
+  if (sig == SIGALRM && !first) {
+    chain_to_previous(sig, si, ucontext);
+    return;
+  }
+
   {
-    int64_t wall = clock_ns(CLOCK_MONOTONIC);
-    int64_t cpu = clock_ns(CLOCK_PROCESS_CPUTIME_ID);
     // Another thread's frames can be popped and freed under us, so only
     // look when the signal landed on the main thread.
     int k = record_arrival(
         wall, cpu,
         on_main_thread() ? g_main_tstate.load(std::memory_order_acquire)
                          : nullptr);
-    if (g_arrival_pending.load(std::memory_order_acquire) == 0) {
+    if (first) {
       g_arrival_wall_ns.store(wall, std::memory_order_relaxed);
       g_arrival_cpu_ns.store(cpu, std::memory_order_relaxed);
       g_arrival_pending.store(1, std::memory_order_release);
@@ -600,15 +657,7 @@ void scalene_signal_unwinder(int sig, siginfo_t* si, void* ucontext) {
     e->n.store(n, std::memory_order_release);
   }
 
-  // Chain to the previously installed handler so CPython's pending-signal
-  // dispatch (which eventually invokes the Python-level cpu_signal_handler)
-  // still runs. Without this, our Python handler would never fire.
-  struct sigaction* prev = &g_prev_action[sig];
-  if (prev->sa_flags & SA_SIGINFO) {
-    if (prev->sa_sigaction) prev->sa_sigaction(sig, si, ucontext);
-  } else if (prev->sa_handler != SIG_IGN && prev->sa_handler != SIG_DFL) {
-    prev->sa_handler(sig);
-  }
+  chain_to_previous(sig, si, ucontext);
 }
 
 #endif  // SCALENE_UNWIND_AVAILABLE
@@ -926,6 +975,9 @@ PyObject* py_consume_arrival(PyObject* /*self*/, PyObject* /*args*/) {
   int64_t now_wall = clock_ns(CLOCK_MONOTONIC);
   int64_t now_cpu = clock_ns(CLOCK_PROCESS_CPUTIME_ID);
   g_arrival_pending.store(0, std::memory_order_release);
+  // After pending: a handler that claims the next arrival publishes it only
+  // once this one is consumed.
+  g_arrival_claimed.store(0, std::memory_order_release);
   note_main_thread();
   return arrival_tuple(wall, cpu, now_wall, now_cpu);
 #elif defined(_WIN32)
