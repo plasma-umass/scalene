@@ -131,6 +131,7 @@ class ScaleneNVIDIAGPU(ScaleneAccelerator):
         """Reinitialize the nvidia wrapper."""
         if not self.has_gpu():
             return
+        self.__pid = os.getpid()
         self.__handle = []
         with contextlib.suppress(Exception):
             pynvml.nvmlInit()
