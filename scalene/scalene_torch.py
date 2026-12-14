@@ -58,34 +58,51 @@ class TorchProfiler(ScaleneLibraryProfiler):
     source lines that initiated them. When CUDA is available, it also
     captures GPU kernel execution time.
 
-    To prevent unbounded memory growth (see #991), the profiler is
-    periodically restarted to discard accumulated events.  Only a
-    fraction of restart windows are processed (controlled by
-    ``_PROCESS_EVERY``) to minimize throughput impact while still
-    collecting representative profiling data across the full run.
+    Turning recorded events into per-line times is the expensive part:
+    torch builds a Python object per op (``prof.events()``), and its cost
+    grows with the number of events.  With many small CUDA ops it
+    dominated profiling overhead (on an NVIDIA T4G, a 3.4 s program took
+    ~20 s under ``scalene run --gpu``; one window's ``prof.events()``
+    alone cost 7 s).  So the run is recorded as alternating windows:
+
+    * short *sample* windows (``_SAMPLE_WINDOW``), whose events are
+      processed, cheaply because they are short;
+    * *skip* windows in between, which are not processed and last until
+      processing fits in ``_PROCESS_BUDGET`` of wall time again.  They
+      are capped at ``_MAX_WINDOW`` so memory stays bounded (see #991).
+
+    Per-line totals are scaled by total recorded time / sampled time,
+    so they estimate the whole run.
     """
 
-    # Restart the profiler every N step() calls to flush accumulated
-    # events.  With a ~10ms CPU sampling interval, 100 ≈ every ~1s.
-    # Each restart briefly pauses recording while we swap profiler
-    # instances.
-    _STEP_INTERVAL: int = 100
+    # Length of a processed sample window, in seconds.
+    _SAMPLE_WINDOW: float = 0.25
 
-    # Only process events from every Nth restart window.  The expensive
-    # key_averages() + regex parsing dominates restart cost (~2.7s per
-    # window at 22k ops/s).  By processing only 1-in-N windows we cut
-    # that overhead proportionally while still getting representative
-    # profiling data across the full run.  Non-processed windows are
-    # still restarted to bound memory.
-    _PROCESS_EVERY: int = 5
+    # Longest any window may run before the profiler is restarted to
+    # discard its events (bounds memory; see #991).
+    _MAX_WINDOW: float = 5.0
+
+    # Fraction of wall time that event processing may use.
+    _PROCESS_BUDGET: float = 0.05
 
     def __init__(self) -> None:
         super().__init__()
         self._profiler: Any = None
         self._gpu_enabled: bool = False
-        self._step_count: int = 0
-        self._restart_count: int = 0
         self._activities: List[Any] = []
+        # Window schedule and budget accounting (see class docstring).
+        self._run_start: float = 0.0
+        self._window_start: float = 0.0
+        self._window_is_sample: bool = True
+        self._next_sample_at: float = 0.0
+        self._processing_time: float = 0.0
+        self._recorded_time: float = 0.0
+        self._sampled_time: float = 0.0
+        self._windows_total: int = 0
+        self._windows_processed: int = 0
+        # Set while step() is restarting the profiler, so a re-entrant
+        # call (e.g. from a nested signal) doesn't stop it twice.
+        self._in_step: bool = False
         # MPS (Apple Silicon GPU) timing
         self._mps_enabled: bool = False
         self._mps_start_time: float = 0.0
@@ -148,6 +165,12 @@ class TorchProfiler(ScaleneLibraryProfiler):
             if not self._start_profiler():
                 raise RuntimeError("Failed to start torch profiler")
             self._enabled = True
+            self._run_start = self._window_start = time.perf_counter()
+            self._window_is_sample = True  # the first window is sampled
+            self._next_sample_at = self._run_start
+            self._processing_time = 0.0
+            self._recorded_time = self._sampled_time = 0.0
+            self._windows_total = self._windows_processed = 0
 
             # Start MPS timing if available (and CUDA is not)
             # This gives us per-process GPU time on Apple Silicon
@@ -182,14 +205,48 @@ class TorchProfiler(ScaleneLibraryProfiler):
 
         try:
             self._profiler.__exit__(None, None, None)
-            # Process the final batch of events
-            self._process_events_from(self._profiler)
+            # The final window is processed if it is a sample window, or if
+            # nothing has been processed yet (so short runs still report).
+            self._finish_window(
+                self._profiler,
+                time.perf_counter() - self._window_start,
+                process=self._window_is_sample or self._windows_processed == 0,
+            )
+            self._scale_to_whole_run()
         except Exception:
             pass
         finally:
             self._profiler = None
             self._enabled = False
             self._gpu_enabled = False
+
+    def _finish_window(self, prof: Any, duration: float, process: bool) -> None:
+        """Account for a stopped window of ``duration`` seconds, processing
+        its events if ``process``."""
+        self._windows_total += 1
+        self._recorded_time += duration
+        if not process:
+            return
+        t0 = time.perf_counter()
+        self._process_events_from(prof)
+        cost = time.perf_counter() - t0
+        self._processing_time += cost
+        self._sampled_time += duration
+        self._windows_processed += 1
+        # The next sample may start once processing so far fits in the
+        # budget: processing_time <= budget * (time since start).
+        self._next_sample_at = self._run_start + self._processing_time / self._PROCESS_BUDGET
+
+    def _scale_to_whole_run(self) -> None:
+        """Scale per-line times from the sampled windows up to everything
+        recorded (by recorded time / sampled time)."""
+        if self._sampled_time <= 0 or self._recorded_time <= self._sampled_time:
+            return
+        factor = self._recorded_time / self._sampled_time
+        for times in (self.line_times, self.gpu_line_times):
+            for per_line in times.values():
+                for lineno in per_line:
+                    per_line[lineno] *= factor
 
     def _process_events_from(self, prof: Any) -> None:
         """Extract timing from a profiler instance and attribute to source lines."""
@@ -230,33 +287,39 @@ class TorchProfiler(ScaleneLibraryProfiler):
             pass
 
     def step(self) -> None:
-        """Periodically restart the profiler to bound memory usage.
+        """End the current window when it is due, and start the next.
 
-        Called on every CPU signal (~10ms).  Every ``_STEP_INTERVAL``
-        calls, the current profiler is stopped and a fresh instance
-        started.  Events are only processed from every
-        ``_PROCESS_EVERY``-th window to minimize throughput impact.
+        Called on every CPU sample.  A sample window ends after
+        ``_SAMPLE_WINDOW`` seconds and is processed; a skip window ends
+        when the budget allows the next sample (or after ``_MAX_WINDOW``)
+        and is discarded.  Time-based, because CPU samples are deferred
+        while C code (such as CUDA calls) runs, so a fixed sample count
+        can span far more time and events than intended.
         """
-        if not self._enabled or self._profiler is None:
+        if not self._enabled or self._profiler is None or self._in_step:
             return
-        self._step_count += 1
-        if self._step_count < self._STEP_INTERVAL:
+        now = time.perf_counter()
+        duration = now - self._window_start
+        if self._window_is_sample:
+            due = duration >= self._SAMPLE_WINDOW
+        else:
+            due = now >= self._next_sample_at or duration >= self._MAX_WINDOW
+        if not due:
             return
-        self._step_count = 0
+        self._in_step = True
         try:
-            # Stop current profiler
             self._profiler.__exit__(None, None, None)
-            # Only process events from sampled windows to reduce overhead;
-            # non-sampled windows are discarded (memory still bounded).
-            if self._restart_count % self._PROCESS_EVERY == 0:
-                self._process_events_from(self._profiler)
-            self._restart_count += 1
+            self._finish_window(self._profiler, duration, process=self._window_is_sample)
             # Start a fresh profiler instance immediately
             if not self._start_profiler():
                 self._enabled = False
+            self._window_start = time.perf_counter()
+            self._window_is_sample = self._window_start >= self._next_sample_at
         except Exception:
             self._enabled = False
             self._profiler = None
+        finally:
+            self._in_step = False
 
     # Note: get_line_time, get_gpu_line_time, has_gpu_timing inherited from base class
 
