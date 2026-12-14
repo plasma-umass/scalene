@@ -1,0 +1,111 @@
+# TEMPORARY diagnostic workflow (do not merge): reproduce the intermittent
+# SIGSEGV of `scalene run` on Linux aarch64 / Python 3.14 seen in
+# build-wheels.yml's smoke test, and capture where it crashes.
+name: debug arm314 crash
+
+on:
+  pull_request:
+    paths: [ .github/workflows/debug-arm314-crash.yml ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  repro:
+    name: repro (${{ matrix.shard }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+    - uses: actions/checkout@v7
+
+    - uses: actions/setup-python@v7
+      with:
+        python-version: '3.14'
+
+    - name: Build and install the wheel (as build-wheels.yml does)
+      run: |
+        python -m pip install --upgrade pip build
+        python -m build --outdir dist .
+        python -m venv /tmp/venv
+        /tmp/venv/bin/pip install -q dist/*.whl
+        sudo apt-get update -qq || true
+        sudo apt-get install -y -qq gdb || echo "gdb unavailable"
+        uname -a; nproc; lscpu | grep -E 'Model name|Vendor' || true
+        /tmp/venv/bin/python -c "import numpy, sys; print(sys.version, numpy.__version__)"
+
+    - name: Run the smoke-test program under scalene, capture crashes
+      run: |
+        mkdir -p /tmp/w && cd /tmp/w
+        cat > prog.py <<'P'
+        import time
+        import numpy as np
+
+        def python_work(seconds):
+            end = time.perf_counter() + seconds
+            x = 0
+            while time.perf_counter() < end:
+                for i in range(1000):
+                    x += i * i
+            return x
+
+        def native_work(seconds):
+            end = time.perf_counter() + seconds
+            x = 0
+            while time.perf_counter() < end:
+                x += sum(range(5_000_000))
+            return x
+
+        def numpy_work(seconds):
+            a = np.random.rand(800, 800)
+            b = a.copy()
+            end = time.perf_counter() + seconds
+            while time.perf_counter() < end:
+                for _ in range(5):
+                    a = a @ b
+                    a *= 0.001
+            return a
+
+        def operator_work(seconds):
+            big = list(range(1_000_000))
+            end = time.perf_counter() + seconds
+            while time.perf_counter() < end:
+                for _ in range(5):
+                    c = big + big
+            return c
+
+        python_work(1.5)
+        native_work(1.5)
+        numpy_work(1.5)
+        operator_work(1.5)
+        data = [bytearray(1_000_000) for _ in range(50)]
+        P
+        ulimit -c unlimited
+        echo '/tmp/w/core.%e.%p' | sudo tee /proc/sys/kernel/core_pattern
+        export PYTHONFAULTHANDLER=1
+        crashes=0
+        for i in $(seq 1 15); do
+          s=$(date +%s.%N)
+          /tmp/venv/bin/python -I -X faulthandler -m scalene run -o profile.json prog.py > run.log 2>&1; rc=$?
+          e=$(date +%s.%N)
+          echo "run $i: rc=$rc $(echo "$e - $s" | bc)s"
+          if [ $rc -ne 0 ]; then
+            crashes=$((crashes + 1))
+            echo "::group::run $i output (faulthandler)"; cat run.log; echo "::endgroup::"
+            core=$(ls -t core.* 2>/dev/null | head -1)
+            if [ -n "$core" ] && command -v gdb >/dev/null; then
+              echo "::group::run $i gdb ($core)"
+              gdb -batch -ex "set pagination off" -ex "bt 50" -ex "info registers pc lr sp x0 x1 x2" \
+                  -ex "x/8i \$pc-16" -ex "thread apply all bt 12" /tmp/venv/bin/python "$core" 2>&1 | tail -200
+              echo "::endgroup::"
+              rm -f "$core"
+            else
+              echo "no core file"
+            fi
+          fi
+        done
+        echo "crashes: $crashes / 15"
