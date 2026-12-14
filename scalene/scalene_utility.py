@@ -220,33 +220,48 @@ def compute_frames_to_record(
     Returns final frame (up to a line in a file we are profiling), the
     thread identifier, and the original frame.
     """
-    # Collect frames from all threads. Use C extension if available for speed,
-    # otherwise fall back to Python implementation.
-    frames: List[Tuple[FrameType, int]]
+    # The snapshot includes this frame. Keep frame references in helpers that
+    # start after capture so the snapshot cannot retain itself through locals.
+    # This frame is also passed (never stored) so that _filter_frames does not
+    # return it: its f_back would let a caller that keeps the result in a
+    # local form a cycle through its own frame.
     if _has_fast_frames and not _is_free_threaded:
-        # C extension returns (thread_id, frame) tuples, main thread first
-        raw_frames = pywhere.collect_frames_to_record()
-        frames = [(frame, tid) for tid, frame in raw_frames]
-    else:
-        # Pure Python implementation
-        all_frames = sys._current_frames()
-        # Build list of non-main thread frames
-        frames = [
-            (
-                cast(FrameType, all_frames.get(cast(int, t.ident), None)),
-                cast(int, t.ident),
-            )
-            for t in threading.enumerate()
-            if t.ident != _main_thread_id
-        ]
-        # Put the main thread in the front.
-        frames.insert(
-            0,
-            (
-                all_frames.get(_main_thread_id, cast(FrameType, None)),
-                _main_thread_id,
-            ),
+        return _filter_frames(
+            should_trace,
+            [(frame, tid) for tid, frame in pywhere.collect_frames_to_record()],
+            sys._getframe(),
         )
+    return _filter_frames(
+        should_trace, _order_python_frames(sys._current_frames()), sys._getframe()
+    )
+
+
+def _order_python_frames(
+    all_frames: Dict[int, FrameType],
+) -> List[Tuple[FrameType, int]]:
+    frames = [
+        (
+            cast(FrameType, all_frames.get(cast(int, t.ident))),
+            cast(int, t.ident),
+        )
+        for t in threading.enumerate()
+        if t.ident != _main_thread_id
+    ]
+    frames.insert(
+        0,
+        (
+            all_frames.get(_main_thread_id, cast(FrameType, None)),
+            _main_thread_id,
+        ),
+    )
+    return frames
+
+
+def _filter_frames(
+    should_trace: Callable[[Filename, str], bool],
+    frames: List[Tuple[FrameType, int]],
+    sampler_frame: FrameType,
+) -> List[Tuple[FrameType, int, FrameType]]:
     # Process all the frames to remove ones we aren't going to track.
     new_frames: List[Tuple[FrameType, int, FrameType]] = []
     # On Windows, limit stack walking iterations to prevent blocking the
@@ -288,6 +303,10 @@ def compute_frames_to_record(
                 fname = frame.f_code.co_filename
                 func = frame.f_code.co_name
         if frame:
+            if orig_frame is sampler_frame:
+                # Only other threads' original frames are used (for C-vs-Python
+                # attribution); never hand out the sampler's own frame.
+                orig_frame = frame
             new_frames.append((frame, tident, orig_frame))
     del frames[:]
     return new_frames
