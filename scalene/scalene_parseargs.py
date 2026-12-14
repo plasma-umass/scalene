@@ -206,7 +206,11 @@ class ScaleneParseArgs:
         return config
 
     @staticmethod
-    def _apply_config_to_args(args: argparse.Namespace, config: Dict[str, Any]) -> None:
+    def _apply_config_to_args(
+        args: argparse.Namespace,
+        config: Dict[str, Any],
+        defaults: Optional[ScaleneArguments] = None,
+    ) -> None:
         """Apply configuration from a YAML file to parsed arguments.
 
         Config file values are used as defaults - command line arguments take precedence.
@@ -214,7 +218,11 @@ class ScaleneParseArgs:
         Args:
             args: The argparse Namespace to update
             config: Dictionary of configuration options from YAML file
+            defaults: Default ScaleneArguments values to detect unset CLI options
         """
+        if defaults is None:
+            defaults = ScaleneArguments()
+
         for key, value in config.items():
             # Map config key to argparse dest name
             dest = ScaleneParseArgs._CONFIG_KEY_MAP.get(key)
@@ -228,38 +236,45 @@ class ScaleneParseArgs:
             # Only apply if the argument wasn't explicitly set on command line
             # For boolean flags stored as None (like cpu, gpu, memory), None means not set
             current_value = getattr(args, dest, None)
+            default_value = getattr(defaults, dest, None)
 
             # Handle special cases for boolean options
-            if dest == "cpu" and value is True:
+            if dest == "cpu":
                 # cpu-only: true in config means set cpu=True
-                if current_value is None:
+                if value is True and current_value is None:
                     setattr(args, dest, True)
             elif dest in ("gpu", "memory"):
                 # These are also stored as None when not set
                 if current_value is None and value is True:
                     setattr(args, dest, True)
             elif dest in ("on", "off"):
-                # Mutually exclusive booleans
-                if value is True:
+                # Mutually exclusive booleans: only apply if neither flag was set on CLI
+                if (
+                    value is True
+                    and not getattr(args, "on", False)
+                    and not getattr(args, "off", False)
+                ):
                     setattr(args, dest, True)
             elif dest in (
                 "profile_all",
                 "use_virtual_time",
-                "memory_leak_detector",
                 "profile_system_libraries",
+                "disable_jit",
             ):
-                # Regular boolean flags with defaults
+                # Regular boolean flags defaulting to False
                 if value is True:
                     setattr(args, dest, True)
-            elif dest == "stacks":
-                # stacks defaults to True; allow config to flip either way.
-                if isinstance(value, bool):
+            elif dest in ("stacks", "memory_leak_detector"):
+                # Boolean flags defaulting to True: allow config to set either way
+                # unless overridden on the CLI (e.g. --no-stacks)
+                if isinstance(value, bool) and current_value == default_value:
                     setattr(args, dest, value)
             else:
-                # For non-boolean options, check if they have their default value
-                # If the current value looks like a default, apply config value
-                if current_value is None or (
-                    dest == "outfile" and current_value == "scalene-profile.json"
+                # For non-boolean options, apply config value if still at default
+                if (
+                    current_value is None
+                    or current_value == default_value
+                    or (dest == "outfile" and current_value == "scalene-profile.json")
                 ):
                     setattr(args, dest, value)
 
@@ -1383,7 +1398,7 @@ keys:
         # Config file values act as defaults - CLI args take precedence
         if hasattr(args, "config_file") and args.config_file:
             config = ScaleneParseArgs._load_config_file(args.config_file)
-            ScaleneParseArgs._apply_config_to_args(args, config)
+            ScaleneParseArgs._apply_config_to_args(args, config, defaults)
 
         # Set defaults for attributes that may not be present
         # (removed from CLI but still needed internally)

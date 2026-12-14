@@ -109,7 +109,7 @@ TORCH_PREIMPORT = textwrap.dedent("""
 
 def test_torch_profiler_imports_python_tracer_up_front() -> None:
     # TorchProfiler.step() restarts torch's profiler from the CPU signal
-    # handler (every _STEP_INTERVAL samples), and stopping a with_stack
+    # handler (when a profiler window ends), and stopping a with_stack
     # profiler imports torch.profiler.python_tracer on first use. The test
     # above only catches that if a restart happens within its short run, so
     # check directly that start() has already imported it.

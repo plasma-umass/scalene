@@ -523,6 +523,15 @@ void perthread_signal_handler(int sig, siginfo_t* si, void* ucontext) {
 int unwind_signal_frame_into(void* ucontext, void** ips, int max_frames) {
   (void)ucontext;
   SamplingSuspended no_sampling;
+  // Only ever called from signal handlers: leave errno as the interrupted
+  // code had it. libunwind's lookups can fail internally (e.g. a missing
+  // file sets ENOENT); on aarch64 that surfaced in numpy's import as
+  // "Could not parse python long as longdouble: 1 (No such file or
+  // directory)", because numpy checks errno right after strtold().
+  struct ErrnoGuard {
+    int saved = errno;
+    ~ErrnoGuard() { errno = saved; }
+  } errno_guard;
 #if defined(__linux__)
   unw_cursor_t cursor;
   unw_context_t* uc = static_cast<unw_context_t*>(ucontext);
@@ -532,6 +541,21 @@ int unwind_signal_frame_into(void* ucontext, void** ips, int max_frames) {
     unw_word_t ip = 0;
     if (unw_get_reg(&cursor, UNW_REG_IP, &ip) < 0) break;
     ips[n++] = reinterpret_cast<void*>(ip);
+#if defined(__aarch64__)
+    // Stop at a frame without DWARF unwind info. For such a frame,
+    // libunwind's aarch64 unw_step() falls back to get_frame_state(), which
+    // finds the function start with get_proc_name(): it maps and parses the
+    // ELF file to look up symbols. That is not async-signal-safe, and it
+    // segfaulted here when a CPU sample interrupted OpenBLAS's hand-written
+    // dgemm kernels (dgemm_kernel_NEOVERSEN2, no CFI) during a numpy matmul
+    // (_Uelf64_lookup_symbol_closeness <- _Uelf64_get_proc_name <-
+    // _ULaarch64_step). unw_get_proc_info() consults only DWARF info, so it
+    // is a safe check. We keep this frame's IP and lose its callers.
+    // (unwind_into() above runs outside signal handlers and keeps the
+    // fallback.)
+    unw_proc_info_t pi;
+    if (unw_get_proc_info(&cursor, &pi) < 0) break;
+#endif
     int step = unw_step(&cursor);
     if (step <= 0) break;
   }

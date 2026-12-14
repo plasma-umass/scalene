@@ -82,12 +82,20 @@ $(LIBUNWIND_DIR)/configure:
 	rm -rf $(LIBUNWIND_DIR)
 	mv vendor/libunwind-$(LIBUNWIND_VERSION) $(LIBUNWIND_DIR)
 
+# --disable-debug-frame: libunwind enables .debug_frame loading by default on
+# arm/aarch64 only. For code without .eh_frame (e.g. OpenBLAS's assembly
+# kernels) it then opens and maps ELF files -- and probes for separate debug
+# files -- from inside Scalene's CPU signal handler. That isn't
+# async-signal-safe: on aarch64 it clobbered errno (ENOENT) in the
+# interrupted code. With it off, unwinding uses only in-memory .eh_frame,
+# as on x86-64.
 $(LIBUNWIND_LIB): $(LIBUNWIND_DIR)/configure
 	cd $(LIBUNWIND_DIR) && \
 	  ./configure --enable-static --disable-shared --disable-tests \
 	              --disable-documentation --disable-coredump \
 	              --disable-ptrace --disable-setjmp \
 	              --disable-minidebuginfo --disable-zlibdebuginfo \
+	              --disable-debug-frame \
 	              CFLAGS="-fPIC -O2" && \
 	  $(MAKE) -j
 

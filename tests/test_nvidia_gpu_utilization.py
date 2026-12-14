@@ -166,3 +166,21 @@ def test_falls_back_to_accounting_stats_when_unsupported(nvml, gpu, clock):
     nvml.replies = [NOT_SUPPORTED]
     assert loads(gpu, clock, 3) == pytest.approx([0.0, 0.5, 0.5])
     assert nvml.queries == 1
+
+
+def test_reinit_attributes_utilization_and_memory_to_child(nvml, gpu, monkeypatch):
+    # The child inherits both the accelerator and the parent's cached sample.
+    nvml.replies = [[sample(ME, 90)], [sample(ME, 80), sample(OTHER, 30)]]
+    monkeypatch.setattr(
+        nvml,
+        "nvmlDeviceGetComputeRunningProcesses",
+        lambda handle: [
+            SimpleNamespace(pid=ME, usedGpuMemory=8 * 1024**2),
+            SimpleNamespace(pid=OTHER, usedGpuMemory=3 * 1024**2),
+        ],
+    )
+    assert gpu.get_stats() == pytest.approx((0.9, 8.0))
+
+    monkeypatch.setattr(sys.modules[MODULE], "os", SimpleNamespace(getpid=lambda: OTHER))
+    gpu.reinit()
+    assert gpu.get_stats() == pytest.approx((0.3, 3.0))
