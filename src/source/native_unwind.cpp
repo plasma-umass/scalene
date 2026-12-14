@@ -523,6 +523,15 @@ void perthread_signal_handler(int sig, siginfo_t* si, void* ucontext) {
 int unwind_signal_frame_into(void* ucontext, void** ips, int max_frames) {
   (void)ucontext;
   SamplingSuspended no_sampling;
+  // Only ever called from signal handlers: leave errno as the interrupted
+  // code had it. libunwind's lookups can fail internally (e.g. a missing
+  // file sets ENOENT); on aarch64 that surfaced in numpy's import as
+  // "Could not parse python long as longdouble: 1 (No such file or
+  // directory)", because numpy checks errno right after strtold().
+  struct ErrnoGuard {
+    int saved = errno;
+    ~ErrnoGuard() { errno = saved; }
+  } errno_guard;
 #if defined(__linux__)
   unw_cursor_t cursor;
   unw_context_t* uc = static_cast<unw_context_t*>(ucontext);
