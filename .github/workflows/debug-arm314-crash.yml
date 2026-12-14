@@ -13,12 +13,16 @@ permissions:
 
 jobs:
   repro:
-    name: repro (${{ matrix.shard }})
+    name: repro (${{ matrix.mode }}, ${{ matrix.shard }})
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
+        # full: as shipped; cpu-only: no libscalene preload (no malloc/free/
+        # memcpy interposition); no-stacks: no native stack walking in the
+        # signal handler.
+        mode: [full, cpu-only, no-stacks]
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
     - uses: actions/checkout@v7
@@ -91,10 +95,15 @@ jobs:
         # Force OpenBLAS's NEOVERSEN2 kernels (assembly without DWARF unwind
         # info), which the crashing runners selected on their own.
         export OPENBLAS_CORETYPE=NEOVERSEN2
+        case "${{ matrix.mode }}" in
+          full) args="" ;;
+          cpu-only) args="--cpu-only" ;;
+          no-stacks) args="--no-stacks" ;;
+        esac
         crashes=0
-        for i in $(seq 1 20); do
+        for i in $(seq 1 40); do
           s=$(date +%s.%N)
-          /tmp/venv/bin/python -I -X faulthandler -m scalene run -o profile.json prog.py > run.log 2>&1; rc=$?
+          /tmp/venv/bin/python -I -X faulthandler -m scalene run $args -o profile.json prog.py > run.log 2>&1; rc=$?
           e=$(date +%s.%N)
           echo "run $i: rc=$rc $(echo "$e - $s" | bc)s"
           if [ $rc -ne 0 ]; then
@@ -112,7 +121,7 @@ jobs:
             fi
           fi
         done
-        echo "crashes: $crashes / 20 ($(lscpu | grep 'Model name' | sed 's/.*: *//'))"
+        echo "crashes: $crashes / 40 mode=${{ matrix.mode }} ($(lscpu | grep 'Model name' | sed 's/.*: *//'))"
         # Keep what offline analysis needs next to the cores.
         if ls /tmp/cores/core.* >/dev/null 2>&1; then
           site=$(/tmp/venv/bin/python -c 'import scalene, os; print(os.path.dirname(scalene.__file__))')
@@ -125,7 +134,7 @@ jobs:
       if: always()
       uses: actions/upload-artifact@v7
       with:
-        name: cores-${{ matrix.shard }}
+        name: cores-${{ matrix.mode }}-${{ matrix.shard }}
         path: /tmp/cores/
         if-no-files-found: ignore
         retention-days: 3
