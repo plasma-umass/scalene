@@ -88,6 +88,9 @@ jobs:
         ulimit -c unlimited
         echo '/tmp/w/core.%e.%p' | sudo tee /proc/sys/kernel/core_pattern
         export PYTHONFAULTHANDLER=1
+        # Force OpenBLAS's NEOVERSEN2 kernels (assembly without DWARF unwind
+        # info), which the crashing runners selected on their own.
+        export OPENBLAS_CORETYPE=NEOVERSEN2
         crashes=0
         for i in $(seq 1 15); do
           s=$(date +%s.%N)
