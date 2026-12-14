@@ -40,6 +40,7 @@ jobs:
 
     - name: Run the smoke-test program under scalene, capture crashes
       run: |
+        set +e  # Actions runs steps under bash -e; keep going after a crash
         mkdir -p /tmp/w && cd /tmp/w
         cat > prog.py <<'P'
         import time
@@ -102,10 +103,26 @@ jobs:
               gdb -batch -ex "set pagination off" -ex "bt 50" -ex "info registers pc lr sp x0 x1 x2" \
                   -ex "x/8i \$pc-16" -ex "thread apply all bt 12" /tmp/venv/bin/python "$core" 2>&1 | tail -200
               echo "::endgroup::"
-              rm -f "$core"
+              mkdir -p /tmp/cores && mv "$core" /tmp/cores/
             else
               echo "no core file"
             fi
           fi
         done
         echo "crashes: $crashes / 15"
+        # Keep what offline analysis needs next to the cores.
+        if ls /tmp/cores/core.* >/dev/null 2>&1; then
+          site=$(/tmp/venv/bin/python -c 'import scalene, os; print(os.path.dirname(scalene.__file__))')
+          cp "$site"/*.so /tmp/cores/
+          cp "$(readlink -f /tmp/venv/bin/python)" /tmp/cores/python-bin
+          cp "$(readlink -f "$pythonLocation/lib/libpython3.14.so.1.0")" /tmp/cores/ 2>/dev/null || true
+        fi
+
+    - name: Upload cores
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: cores-${{ matrix.shard }}
+        path: /tmp/cores/
+        if-no-files-found: ignore
+        retention-days: 3
