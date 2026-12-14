@@ -235,7 +235,9 @@ class TorchProfiler(ScaleneLibraryProfiler):
         self._windows_processed += 1
         # The next sample may start once processing so far fits in the
         # budget: processing_time <= budget * (time since start).
-        self._next_sample_at = self._run_start + self._processing_time / self._PROCESS_BUDGET
+        self._next_sample_at = (
+            self._run_start + self._processing_time / self._PROCESS_BUDGET
+        )
 
     def _scale_to_whole_run(self) -> None:
         """Scale per-line times from the sampled windows up to everything
@@ -309,7 +311,9 @@ class TorchProfiler(ScaleneLibraryProfiler):
         self._in_step = True
         try:
             self._profiler.__exit__(None, None, None)
-            self._finish_window(self._profiler, duration, process=self._window_is_sample)
+            self._finish_window(
+                self._profiler, duration, process=self._window_is_sample
+            )
             # Start a fresh profiler instance immediately
             if not self._start_profiler():
                 self._enabled = False
