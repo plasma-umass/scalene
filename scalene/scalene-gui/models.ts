@@ -46,13 +46,8 @@ export const MODEL_REGISTRY: Record<ModelProvider, ProviderModels> = {
       { id: "gpt-5.2", label: "GPT-5.2" },
       { id: "gpt-5.2-pro", label: "GPT-5.2 Pro" },
       { id: "gpt-5.1", label: "GPT-5.1" },
-      { id: "gpt-5", label: "GPT-5" },
-      { id: "gpt-5-mini", label: "GPT-5 mini" },
-      { id: "gpt-5-nano", label: "GPT-5 nano" },
       { id: "gpt-4.1", label: "GPT-4.1" },
       { id: "gpt-4.1-mini", label: "GPT-4.1 mini" },
-      { id: "o3-pro", label: "o3-pro" },
-      { id: "o3", label: "o3" },
     ],
   },
   anthropic: {
@@ -126,6 +121,12 @@ export const RETIRED_MODELS: Record<ModelProvider, Record<string, string>> = {
     // (found by the model check, 2026-11-13).
     "gpt-4.1-nano": "gpt-5.4-nano",
     "o4-mini": "gpt-5.2",
+    // No longer listed by the provider (found by the model check, 2026-12-15).
+    "gpt-5": "gpt-5.5",
+    "gpt-5-mini": "gpt-5.4-mini",
+    "gpt-5-nano": "gpt-5.4-nano",
+    "o3-pro": "gpt-5.5",
+    "o3": "gpt-5.5",
   },
   anthropic: {
     // Retires 2026-11-30 (#1123).
