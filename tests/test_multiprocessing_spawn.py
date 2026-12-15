@@ -144,16 +144,20 @@ class TestSpawnModeIntegration:
         receive, send = ctx.Pipe(duplex=False)
         process = ctx.Process(target=try_acquire_lock, args=(lock, send))
 
+        # Generous waits: a spawned child re-imports everything before it runs
+        # try_acquire_lock, which took over 10 s on a loaded macOS CI runner.
+        # They don't weaken the test: the child's own acquire uses a 0.25 s
+        # timeout while the parent holds the lock.
         lock.acquire()
         try:
             process.start()
             send.close()
-            assert receive.poll(10), "child did not report its lock acquisition result"
+            assert receive.poll(60), "child did not report its lock acquisition result"
             acquired = receive.recv()
         finally:
             lock.release()
 
-        process.join(10)
+        process.join(60)
         assert not process.is_alive(), "child process did not exit"
         assert process.exitcode == 0
         assert not acquired, "child acquired the lock while its parent held it"
