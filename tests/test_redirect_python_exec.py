@@ -38,6 +38,14 @@ def test_child_python_has_the_pid_its_parent_was_given(tmp_path, monkeypatch) ->
         [sys.executable, "-c", "import os; print(os.getpid())"],
         stdout=subprocess.PIPE,
     )
-    pid_the_child_sees = int(child.communicate(timeout=10)[0])
+    # Generous: the child starts a whole `scalene run` (imports, preload
+    # checks), which took over 10 s on a loaded macOS CI runner.
+    try:
+        out = child.communicate(timeout=60)[0]
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.communicate()
+        raise
+    pid_the_child_sees = int(out)
 
     assert pid_the_child_sees == child.pid
