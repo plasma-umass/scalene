@@ -10,12 +10,9 @@ See https://github.com/plasma-umass/scalene/issues/908
 import contextlib
 import re
 import time
-from typing import Any, List
+from typing import Any
 
 from scalene.scalene_library_profiler import ScaleneLibraryProfiler
-
-# Pre-compile the regex used for every stack frame.
-_FRAME_RE = re.compile(r"(.+)\((\d+)\):")
 
 # Check if PyTorch is available at import time
 _torch_available = False
@@ -75,6 +72,10 @@ class TorchProfiler(ScaleneLibraryProfiler):
     so they estimate the whole run.
     """
 
+    # Pre-compile the regex used for every stack frame.
+    _FRAME_RE = re.compile(r"(.+)\((\d+)\):")
+    _MAX_STACK_DEPTH = 10
+
     # Length of a processed sample window, in seconds.
     _SAMPLE_WINDOW: float = 0.25
 
@@ -89,7 +90,7 @@ class TorchProfiler(ScaleneLibraryProfiler):
         super().__init__()
         self._profiler: Any = None
         self._gpu_enabled: bool = False
-        self._activities: List[Any] = []
+        self._activities: list[Any] = []
         # Window schedule and budget accounting (see class docstring).
         self._run_start: float = 0.0
         self._window_start: float = 0.0
@@ -256,34 +257,51 @@ class TorchProfiler(ScaleneLibraryProfiler):
             return
 
         try:
-            events = prof.key_averages(group_by_stack_n=10)
-            for event in events:
-                # Get the stack trace for this event
-                if hasattr(event, "stack") and event.stack:
-                    # Stack is a list of strings like "filename(lineno): funcname"
-                    for frame_str in event.stack:
-                        # Parse the frame string: "filename(lineno): funcname"
-                        match = _FRAME_RE.match(frame_str)
-                        if match:
-                            filename = match.group(1)
-                            lineno = int(match.group(2))
-                            # Skip <string> entries (from interactive/exec)
-                            if filename != "<string>":
-                                # Attribute CPU time (in microseconds) to this line
-                                if hasattr(event, "cpu_time_total"):
-                                    self.line_times[filename][
-                                        lineno
-                                    ] += event.cpu_time_total
-                                # Attribute CUDA/GPU time if available
-                                # cuda_time_total is the total GPU kernel time in microseconds
-                                if self._gpu_enabled and hasattr(
-                                    event, "cuda_time_total"
-                                ):
-                                    cuda_time = event.cuda_time_total
-                                    if cuda_time > 0:
-                                        self.gpu_line_times[filename][
-                                            lineno
-                                        ] += cuda_time
+            gpu_timings: dict[int, tuple[Any, float, set[tuple[str, int]]]] = {}
+            # PyTorch already resolves duplicates, backward stacks, and CUDA timing.
+            for event in prof.events():
+                if not event.stack or getattr(event, "is_python_function", False):
+                    continue
+
+                cpu_time = event.cpu_time_total
+                gpu_time: float | None = None
+                if self._gpu_enabled:
+                    gpu_time = getattr(event, "device_time_total", None)
+                    if gpu_time is None:
+                        # Older PyTorch versions use the CUDA-specific name.
+                        gpu_time = getattr(event, "cuda_time_total", None)
+
+                gpu_lines: set[tuple[str, int]] = set()
+                for frame in event.stack[: self._MAX_STACK_DEPTH]:
+                    match = self._FRAME_RE.match(frame)
+                    if match is None or match[1] == "<string>":
+                        continue
+                    filename, line = match[1], int(match[2])
+                    if cpu_time > 0:
+                        self.line_times[filename][line] += cpu_time
+                    if gpu_time is not None and gpu_time > 0:
+                        gpu_lines.add((filename, line))
+                if gpu_lines and gpu_time is not None:
+                    gpu_timings[id(event)] = event, gpu_time, gpu_lines
+
+            for event, gpu_time, gpu_lines in gpu_timings.values():
+                lines = gpu_lines.copy()
+                parent = getattr(event, "cpu_parent", None)
+                while parent is not None and lines:
+                    # Legacy and asynchronous ranges don't sum their children's times.
+                    if (
+                        parent.is_legacy
+                        or parent.is_async
+                        or not getattr(parent, "use_device", True)
+                    ):
+                        break
+                    parent_timing = gpu_timings.get(id(parent))
+                    if parent_timing is not None:
+                        _, _, parent_lines = parent_timing
+                        lines.difference_update(parent_lines)
+                    parent = parent.cpu_parent
+                for filename, line in lines:
+                    self.gpu_line_times[filename][line] += gpu_time
         except Exception:
             # Silently handle any errors during event processing
             pass
