@@ -433,20 +433,18 @@ class ScaleneJSON:
 
     @staticmethod
     def time_consumed_str(time_in_ms: float) -> str:
-        hours = time_in_ms // 3600000
-        minutes = (time_in_ms % 3600000) // 60000
-        seconds = (time_in_ms % 60000) // 1000
-        hours_exact = time_in_ms / 3600000
-        minutes_exact = (time_in_ms % 3600000) / 60000
-        seconds_exact = (time_in_ms % 60000) / 1000
-        if hours > 0:
-            return f"{hours_exact:.0f}h:{minutes_exact:.0f}m:{seconds_exact:3.3f}s"
-        elif minutes > 0:
-            return f"{minutes_exact:.0f}m:{seconds_exact:3.3f}s"
-        elif seconds > 0:
-            return f"{seconds_exact:3.3f}s"
-        else:
+        if time_in_ms < 1000:
             return f"{time_in_ms:3.3f}ms"
+
+        # Round once at the displayed precision so carries reach minutes and hours.
+        minutes, remaining_ms = divmod(round(time_in_ms), 60_000)
+        hours, minutes = divmod(minutes, 60)
+        seconds = remaining_ms / 1000
+        if hours:
+            return f"{hours}h:{minutes}m:{seconds:.3f}s"
+        if minutes:
+            return f"{minutes}m:{seconds:.3f}s"
+        return f"{seconds:.3f}s"
 
     # Default threshold for percent of CPU time to report a file.
     cpu_percent_threshold = 1
