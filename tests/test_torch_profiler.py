@@ -10,6 +10,15 @@ import pytest
 # Skip all tests if torch is not available
 torch = pytest.importorskip("torch")
 
+# TorchScript (torch.jit.script) was deprecated and then removed: PyTorch
+# 2.16 no longer has it. Tests that exercise TorchScript itself are skipped
+# there; the rest of Scalene's torch integration doesn't depend on it.
+HAS_TORCHSCRIPT = hasattr(torch.jit, "script")
+requires_torchscript = pytest.mark.skipif(
+    not HAS_TORCHSCRIPT,
+    reason=f"torch.jit.script was removed in PyTorch {torch.__version__}",
+)
+
 
 class TestTorchProfilerUnit:
     """Unit tests for TorchProfiler class."""
@@ -122,6 +131,7 @@ class TestTorchProfilerUnit:
         assert profiler.has_gpu_timing() is False
 
 
+@requires_torchscript
 class TestTorchProfilerJIT:
     """Tests for JIT function profiling."""
 
@@ -455,6 +465,7 @@ class TestTorchStatisticsIntegration:
 class TestTorchJSONOutput:
     """Tests for torch timing in JSON output."""
 
+    @requires_torchscript
     @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
     def test_json_attributes_gpu_time_to_scripted_matmul_lines(self, tmp_path):
         """Report per-line GPU percentages for two TorchScript matmuls."""
@@ -585,16 +596,20 @@ class TestTorchNormalization:
         import tempfile
         import os
 
-        # Create a test script that uses JIT - must run long enough to profile
+        # Create a test script that uses JIT - must run long enough to profile.
+        # Without TorchScript (PyTorch >= 2.16) it runs the same function
+        # uncompiled: this test is about normalization, not about JIT.
         test_code = '''
 import torch
 
-@torch.jit.script
 def jit_fn(x: torch.Tensor) -> torch.Tensor:
     for _ in range(50):
         x = x @ x.T
         x = torch.relu(x)
     return x
+
+if hasattr(torch.jit, "script"):
+    jit_fn = torch.jit.script(jit_fn)
 
 x = torch.randn(300, 300)
 for _ in range(100):
