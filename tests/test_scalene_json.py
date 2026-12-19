@@ -47,6 +47,22 @@ class TestScaleneJSON:
             assert formatted.endswith("s")
             assert not formatted.startswith("0")
 
+    @pytest.mark.parametrize(
+        ("time_in_ms", "expected"),
+        [
+            (12.345, "12.345ms"),
+            (12_345, "12.345s"),
+            (59_999.6, "1m:0.000s"),
+            (111_000, "1m:51.000s"),
+            (3_599_999.6, "1h:0m:0.000s"),
+            (5_515_125, "1h:31m:55.125s"),
+        ],
+    )
+    def test_time_consumed_str_components(
+        self, time_in_ms: float, expected: str
+    ) -> None:
+        assert scalene_json.ScaleneJSON.time_consumed_str(time_in_ms) == expected
+
     @given(samples, max_footprint)
     def test_compress_samples(self, samples: List[Any], max_footprint: int) -> None:
         compressed = scalene_json.ScaleneJSON().compress_samples(samples, max_footprint)
