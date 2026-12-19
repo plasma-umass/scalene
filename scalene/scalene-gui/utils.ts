@@ -31,18 +31,22 @@ export function memory_consumed_str(size_in_mb: number): string {
 }
 
 export function time_consumed_str(time_in_ms: number): string {
-  const hours = Math.floor(time_in_ms / 3600000);
-  const minutes = Math.floor((time_in_ms % 3600000) / 60000);
-  const seconds = Math.floor((time_in_ms % 60000) / 1000);
-  const minutes_exact = (time_in_ms % 3600000) / 60000;
-  const seconds_exact = (time_in_ms % 60000) / 1000;
-  if (hours > 0) {
-    return `${hours.toFixed(0)}h:${minutes_exact.toFixed(0)}m:${seconds_exact.toFixed(3)}s`;
-  } else if (minutes >= 1) {
-    return `${minutes.toFixed(0)}m:${seconds_exact.toFixed(3)}s`;
-  } else if (seconds >= 1) {
-    return `${seconds_exact.toFixed(3)}s`;
-  } else {
-    return `${time_in_ms.toFixed(0)}ms`;
+  // Round once, to the precision shown (whole milliseconds), then split, so
+  // carries reach minutes and hours. Rounding each field separately showed
+  // 1 h 31 m 55 s as "1h:32m:55.125s" and 119999.6 ms as "1m:60.000s".
+  // (Same fix as ScaleneJSON.time_consumed_str in scalene_json.py, #1173.)
+  const total = Math.round(time_in_ms);
+  if (total < 1000) {
+    return `${total}ms`;
   }
+  const hours = Math.floor(total / 3600000);
+  const minutes = Math.floor((total % 3600000) / 60000);
+  const seconds = ((total % 60000) / 1000).toFixed(3);
+  if (hours > 0) {
+    return `${hours}h:${minutes}m:${seconds}s`;
+  }
+  if (minutes > 0) {
+    return `${minutes}m:${seconds}s`;
+  }
+  return `${seconds}s`;
 }
