@@ -761,7 +761,6 @@ class ScaleneStatistics:
         fn_stats.elapsed_time = self.elapsed_time
         fn_stats.cpu_stats.total_cpu_samples = self.cpu_stats.total_cpu_samples
         fn_stats.gpu_stats.total_gpu_samples = self.gpu_stats.total_gpu_samples
-        fn_stats.gpu_stats.n_gpu_samples = self.gpu_stats.n_gpu_samples
         fn_stats.memory_stats.total_memory_malloc_samples = (
             self.memory_stats.total_memory_malloc_samples
         )
