@@ -14,23 +14,33 @@ See https://www.tensorflow.org/guide/profiler
 
 from __future__ import annotations
 
+import contextlib
 import tempfile
 from typing import Any
 
-from scalene.scalene_library_profiler import ChromeTraceProfiler
+from scalene.scalene_library_profiler import ChromeTraceProfiler, module_installed
 
-# Check if TensorFlow is available at import time
-_tf_available = False
+# TensorFlow is imported only when the profiler starts, i.e. once the
+# program itself has imported it (#1177).
 _tf: Any = None
 _gpu_available = False
 _tf_version: tuple[int, int] = (0, 0)
-try:
-    import tensorflow as tf
 
+
+def _load_tf() -> bool:
+    """Import TensorFlow (if needed) and record its version and whether it
+    sees a GPU. Returns True iff it is importable."""
+    global _tf, _gpu_available, _tf_version
+    if _tf is not None:
+        return True
+    try:
+        import tensorflow as tf
+    except ImportError:
+        return False
     _tf = tf
-    _tf_available = True
     # Check for GPU availability
-    _gpu_available = len(tf.config.list_physical_devices("GPU")) > 0
+    with contextlib.suppress(Exception):
+        _gpu_available = len(tf.config.list_physical_devices("GPU")) > 0
 
     # Parse TensorFlow version for compatibility handling
     try:
@@ -40,8 +50,7 @@ try:
         _tf_version = (major, minor)
     except (AttributeError, ValueError, IndexError):
         pass
-except ImportError:
-    pass  # TensorFlow not installed
+    return True
 
 
 def _apply_trace_compatibility_fix() -> None:
@@ -50,7 +59,7 @@ def _apply_trace_compatibility_fix() -> None:
     TF 2.21+ changed trace.enabled from a callable to a bool, but internal
     code still calls enabled(). This wraps it in a lambda to make it callable.
     """
-    if _tf_version < (2, 21):
+    if not _load_tf() or _tf_version < (2, 21):
         return
 
     try:
@@ -73,13 +82,13 @@ def _apply_trace_compatibility_fix() -> None:
 
 
 def is_tensorflow_available() -> bool:
-    """Check if TensorFlow is available."""
-    return _tf_available
+    """Check if TensorFlow is installed (without importing it)."""
+    return module_installed("tensorflow")
 
 
 def is_gpu_available() -> bool:
-    """Check if GPU is available for TensorFlow."""
-    return _gpu_available
+    """Check if GPU is available for TensorFlow (imports it)."""
+    return _load_tf() and _gpu_available
 
 
 class TensorFlowProfiler(ChromeTraceProfiler):
@@ -94,9 +103,11 @@ class TensorFlowProfiler(ChromeTraceProfiler):
     compared to PyTorch's profiler.
     """
 
+    module_name = "tensorflow"
+
     def is_available(self) -> bool:
         """Check if TensorFlow is available for profiling."""
-        return _tf_available
+        return is_tensorflow_available()
 
     @property
     def name(self) -> str:
@@ -104,7 +115,7 @@ class TensorFlowProfiler(ChromeTraceProfiler):
 
     def start(self) -> None:
         """Start the TensorFlow profiler."""
-        if not self.is_available() or _tf is None:
+        if not _load_tf():
             return
 
         # Apply compatibility fix for TF 2.21+ before starting

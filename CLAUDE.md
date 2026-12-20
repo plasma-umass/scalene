@@ -71,6 +71,36 @@ python3 -m pytest tests/test_coverup_83.py -v
 - **`scalene_accelerator.py`** - Generic accelerator interface
 - **`scalene_neuron.py`** - AWS Neuron support
 
+### Library Profilers (PyTorch, JAX, TensorFlow)
+
+- **`scalene_torch.py`**, **`scalene_jax.py`**, **`scalene_tensorflow.py`** -
+  wrap each framework's own profiler (started only with `--gpu`), merged
+  into per-line times by `LibraryProfilerRegistry`
+  (`scalene_library_registry.py`).
+- **Never import a framework at module level** (#1177). These modules are
+  imported by `scalene_profiler.py` on every run; when they imported their
+  framework, a program using none of them took 7 s under `scalene run --cpu`
+  (TensorFlow + JAX installed) instead of 0.7 s, and found them in
+  `sys.modules`. `is_*_available()` checks with `find_spec` only
+  (`module_installed()`); the framework is imported by the profiler's
+  `start()` (`_load_torch()` etc.).
+- **Profilers start when the program imports the framework.**
+  `start_all()` starts those whose `module_name` is already in
+  `sys.modules` and puts an `_ImportWatcher` at the front of
+  `sys.meta_path` for the rest: it wraps the real loader's `exec_module`
+  for that one module, so the profiler starts right after the framework
+  finishes importing, in the importing thread (never in a signal handler),
+  and then removes itself.
+- **The torch profiler records only in short sample windows**
+  (`TorchProfiler.step()`, called on every CPU sample). Processing a
+  window's events (`prof.events()`) runs in the signal handler and costs
+  ~20 us per op: a 0.25 s window of small CPU ops took 5 s. So windows are
+  sized to cost ~`_WINDOW_COST_TARGET` to process (the first ends at the
+  first CPU sample), one left long by a late sample is discarded, torch's
+  profiler is *off* between windows (recording continuously slowed CUDA
+  work ~25%), and stopping/restarting it counts against
+  `_PROCESS_BUDGET`. Totals are scaled by total time / sampled time.
+
 ### Memory Profiling
 
 - **`scalene_memory_profiler.py`** - Memory profiling logic

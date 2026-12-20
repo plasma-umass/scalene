@@ -17,23 +17,28 @@ from __future__ import annotations
 import tempfile
 from typing import Any
 
-from scalene.scalene_library_profiler import ChromeTraceProfiler
+from scalene.scalene_library_profiler import ChromeTraceProfiler, module_installed
 
-# Check if JAX is available at import time
-_jax_available = False
+# JAX is imported only when the profiler starts, i.e. once the program
+# itself has imported it (#1177).
 _jax: Any = None
-try:
-    import jax
 
-    _jax = jax
-    _jax_available = True
-except ImportError:
-    pass  # JAX not installed
+
+def _load_jax() -> bool:
+    """Import JAX if needed. Returns True iff it is importable."""
+    global _jax
+    if _jax is None:
+        try:
+            import jax
+        except ImportError:
+            return False
+        _jax = jax
+    return True
 
 
 def is_jax_available() -> bool:
-    """Check if JAX is available."""
-    return _jax_available
+    """Check if JAX is installed (without importing it)."""
+    return module_installed("jax")
 
 
 class JaxProfiler(ChromeTraceProfiler):
@@ -48,9 +53,11 @@ class JaxProfiler(ChromeTraceProfiler):
     compared to PyTorch's profiler.
     """
 
+    module_name = "jax"
+
     def is_available(self) -> bool:
         """Check if JAX is available for profiling."""
-        return _jax_available
+        return is_jax_available()
 
     @property
     def name(self) -> str:
@@ -58,7 +65,7 @@ class JaxProfiler(ChromeTraceProfiler):
 
     def start(self) -> None:
         """Start the JAX profiler."""
-        if not _jax_available or _jax is None:
+        if not _load_jax():
             return
 
         try:
