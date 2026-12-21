@@ -157,6 +157,7 @@ class TestTorchProfilerJIT:
 
         profiler = TorchProfiler()
         profiler.start()
+        profiler.step()  # as the first CPU sample: ends the stackless first window
         for _ in range(20):
             result = scripted_pipeline(a, b, bias)
         profiler.stop()
@@ -264,6 +265,7 @@ class TestTorchProfilerJIT:
 
         profiler = TorchProfiler()
         profiler.start()
+        profiler.step()  # as the first CPU sample: ends the stackless first window
         try:
             forward_times, backward_times = scripted_matmuls(*inputs, *rhs)
         finally:
@@ -296,6 +298,7 @@ class TestTorchProfilerJIT:
 
         profiler = TorchProfiler()
         profiler.start()
+        profiler.step()  # as the first CPU sample: ends the stackless first window
 
         x = torch.randn(200, 200)
         for _ in range(50):

@@ -77,8 +77,13 @@ class TorchProfiler(ScaleneLibraryProfiler):
       grows with the events recorded: a 0.25 s window of small CPU ops
       held ~200k events and took 5 s (#1177).  So the first window ends at
       the first CPU sample, and each later one lasts as long as should take
-      ``_WINDOW_COST_TARGET`` to process, judging by the previous one (at
-      most ``_SAMPLE_WINDOW``).  A window can only end on a CPU sample,
+      ``_WINDOW_COST_TARGET`` to process, judging by the previous one, but
+      at most twice as long as the previous one was meant to be (from
+      ``_FIRST_SAMPLE_WINDOW``) and at most ``_SAMPLE_WINDOW``.  The
+      doubling limit matters because a window's cost reflects what the
+      program was doing: on CUDA the first window spans device setup, with
+      few ops, and the 0.25 s window it led to, in a loop of small ops, took
+      1.2 s to stop and process.  A window can only end on a CPU sample,
       and a late one can leave it far longer than asked; one expected to
       cost over ``_MAX_COST_GROWTH`` times as much as the last processed
       window (and over ``_MAX_WINDOW_COST``) is discarded;
@@ -90,6 +95,17 @@ class TorchProfiler(ScaleneLibraryProfiler):
       memory bounded (#991).  Stopping torch's profiler for the first time
       is not counted: it is a one-time cost (0.2 s on an NVIDIA T4G, then
       ~1 ms), and counting it kept short programs from being sampled again.
+
+    The first window records no Python stacks (``with_stack=False``), so
+    it is not processed, and the next one ends at the next CPU sample.
+    Starting a ``with_stack`` profiler for the first time while the
+    program runs (as when it starts at the program's ``import torch``)
+    made later ops intermittently crash in libtorch_python with corrupted
+    registers (~25% of runs on an NVIDIA T4G, torch 2.11, Python 3.13).
+    A first stackless session stopped at once only cut that to ~6%; one
+    lasting until the first CPU sample, 0 of 60.  Starting it before the
+    program runs, as Scalene did when it imported torch itself, was also
+    safe (0 of 86).
 
     Per-line totals are scaled by total time / sampled time, so they
     estimate the whole run.
@@ -104,6 +120,10 @@ class TorchProfiler(ScaleneLibraryProfiler):
 
     # How long processing one sample window should take, in seconds.
     _WINDOW_COST_TARGET: float = 0.02
+
+    # Sample windows start from this length (after the first, which ends
+    # at the first CPU sample) and at most double each time, in seconds.
+    _FIRST_SAMPLE_WINDOW: float = 0.01
 
     # A sample window that ran long because a CPU sample came late is
     # discarded if processing it is expected to take over _MAX_COST_GROWTH
@@ -136,6 +156,9 @@ class TorchProfiler(ScaleneLibraryProfiler):
         self._sampled_time: float = 0.0
         self._windows_total: int = 0
         self._windows_processed: int = 0
+        # Whether the current window records Python stacks (all but the
+        # first do; see the class docstring).
+        self._window_has_stacks: bool = False
         # Set while step() is restarting the profiler, so a re-entrant
         # call (e.g. from a nested signal) doesn't stop it twice.
         self._in_step: bool = False
@@ -161,9 +184,12 @@ class TorchProfiler(ScaleneLibraryProfiler):
         Returns True on success, False on failure.
         """
         try:
+            # The first session records no Python stacks (see the class
+            # docstring); later ones do, to attribute ops to lines.
+            self._window_has_stacks = self._windows_total > 0
             self._profiler = _torch.profiler.profile(
                 activities=self._activities,
-                with_stack=True,  # Capture Python call stacks
+                with_stack=self._window_has_stacks,
                 record_shapes=False,
             )
             self._profiler.__enter__()
@@ -282,12 +308,17 @@ class TorchProfiler(ScaleneLibraryProfiler):
         self._last_window_cost = cost
         if duration > 0:
             self._cost_rate = cost / duration
+        # At most double the length this window was meant to have.
+        longest = min(
+            self._SAMPLE_WINDOW,
+            2 * max(self._sample_window, self._FIRST_SAMPLE_WINDOW / 2),
+        )
         if self._cost_rate > 0:
             self._sample_window = min(
-                self._SAMPLE_WINDOW, self._WINDOW_COST_TARGET / self._cost_rate
+                longest, self._WINDOW_COST_TARGET / self._cost_rate
             )
         else:
-            self._sample_window = self._SAMPLE_WINDOW
+            self._sample_window = longest
         self._update_next_sample()
 
     def _update_next_sample(self) -> None:
@@ -401,7 +432,10 @@ class TorchProfiler(ScaleneLibraryProfiler):
                     self._MAX_WINDOW_COST,
                     self._MAX_COST_GROWTH * self._last_window_cost,
                 )
-                self._finish_window(prof, duration, process=affordable)
+                # The first window has no stacks to attribute ops with.
+                self._finish_window(
+                    prof, duration, process=affordable and self._window_has_stacks
+                )
             else:
                 self._finish_window(None, duration, process=False)
             t0 = time.perf_counter()

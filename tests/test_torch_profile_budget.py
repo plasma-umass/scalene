@@ -49,12 +49,16 @@ class FakeProf:
 
 
 def make_profiler(
-    monkeypatch: pytest.MonkeyPatch, cost_per_second: float
+    monkeypatch: pytest.MonkeyPatch,
+    cost_per_second: float,
+    stackless_first: bool = False,
 ) -> Tuple[TorchProfiler, FakeClock, List[str], List[Tuple[float, bool]]]:
     """A TorchProfiler wired to fakes.  Processing a window records 1.0 us of
     torch time per second of window on line ("prog.py", 1), and advances the
     clock by ``cost_per_second`` per second of window (processing cost grows
-    with the events recorded)."""
+    with the events recorded).  The real first window records no stacks
+    and is not processed; with ``stackless_first`` False (most tests, which
+    are about sizing sample windows) the fake starts with stacks."""
     clock = FakeClock()
     monkeypatch.setattr(st.time, "perf_counter", clock)
     log: List[str] = []
@@ -63,6 +67,7 @@ def make_profiler(
     tp = TorchProfiler()
 
     def start() -> bool:
+        tp._window_has_stacks = tp._windows_total > 0 or not stackless_first
         tp._profiler = FakeProf(clock, log)
         return True
 
@@ -271,3 +276,88 @@ def test_first_stop_does_not_count_against_the_budget(
     assert tp._windows_processed >= 3
     # Only the later (1 ms) stops count.
     assert 0 < tp._processing_time <= 0.001 * len(exits) + 1e-9
+
+
+def test_cheap_first_window_does_not_size_a_long_second_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # On CUDA the first window spans device setup: long (no CPU samples for
+    # 150-250 ms) and cheap (few ops).  Sized from it, the next window was
+    # the full 0.25 s, landed in a loop of small ops, and took 1.2 s to stop
+    # and process (NVIDIA T4G, #1177).  Windows now at most double.
+    tp, clock, _, windows = make_profiler(monkeypatch, cost_per_second=0.0)
+    clock.now += 0.2  # setup: no CPU samples, nothing to process
+    tp.step()
+    assert tp._windows_processed == 1
+    # Now an expensive phase (many small ops).
+    costs: List[float] = []
+
+    def process(prof: Any) -> None:
+        length = prof.ended - prof.started
+        tp.line_times["prog.py"][1] += length
+        clock.now += 4.0 * length
+        costs.append(4.0 * length)
+
+    monkeypatch.setattr(tp, "_process_events_from", process)
+    run_program(tp, clock, seconds=30.0)
+    tp.stop()
+    sampled = [d for d, running in windows if running]
+    assert sampled[1] <= 2 * TorchProfiler._FIRST_SAMPLE_WINDOW + 0.01 + 1e-9
+    assert max(costs) <= 4.0 * (2 * TorchProfiler._FIRST_SAMPLE_WINDOW + 0.01) + 1e-9
+
+
+
+
+
+def test_first_window_records_no_stacks_and_is_not_processed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Starting a with_stack profiler for the first time while the program
+    # runs (at its `import torch`) made later ops crash intermittently in
+    # libtorch_python (NVIDIA T4G, #1177), so the first session records no
+    # stacks.  Its events can't be attributed: it is not processed, and
+    # the next window, with stacks, ends at the next CPU sample.
+    tp, clock, _, windows = make_profiler(
+        monkeypatch, cost_per_second=0.0, stackless_first=True
+    )
+    assert not tp._window_has_stacks
+    clock.now += 0.2  # setup: no CPU samples
+    tp.step()
+    assert windows == [(pytest.approx(0.2), True)]
+    assert tp._windows_processed == 0
+    assert tp._sampled_time == 0
+    assert tp._window_has_stacks
+    clock.now += 0.01
+    tp.step()
+    assert tp._windows_processed == 1
+    assert tp._sampled_time == pytest.approx(0.01)
+    # Unprocessed, the first window still counts toward the run's total
+    # time, so totals are scaled up for it.
+    assert tp._recorded_time == pytest.approx(0.21)
+
+
+def test_real_profiler_first_session_has_no_stacks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # _start_profiler itself passes with_stack=False only for the first session.
+    seen: List[bool] = []
+
+    class FakeProfile:
+        def __init__(self, activities: Any, with_stack: bool, record_shapes: bool) -> None:
+            seen.append(with_stack)
+
+        def __enter__(self) -> "FakeProfile":
+            return self
+
+    class FakeProfiler:
+        profile = FakeProfile
+
+    class FakeTorch:
+        profiler = FakeProfiler
+
+    monkeypatch.setattr(st, "_torch", FakeTorch)
+    tp = TorchProfiler()
+    assert tp._start_profiler()
+    tp._windows_total = 1
+    assert tp._start_profiler()
+    assert seen == [False, True]
