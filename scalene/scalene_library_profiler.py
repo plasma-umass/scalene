@@ -14,13 +14,32 @@ execution.
 from __future__ import annotations
 
 import contextlib
+import functools
 import gzip
+import importlib.util
 import json
 import os
 import shutil
+import sys
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from typing import Any
+
+
+@functools.lru_cache(maxsize=None)
+def module_installed(name: str) -> bool:
+    """True iff the top-level module ``name`` can be imported.
+
+    Finds the module without importing it: importing an ML framework takes
+    seconds, and Scalene must not load one into a program that doesn't use
+    it (#1177).
+    """
+    if name in sys.modules:
+        return True
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
 
 
 class ScaleneLibraryProfiler(ABC):
@@ -32,7 +51,11 @@ class ScaleneLibraryProfiler(ABC):
     Attributes:
         line_times: CPU time per source line in microseconds
         gpu_line_times: GPU time per source line in microseconds
+        module_name: the library's top-level module. The registry starts
+            the profiler once the program imports it (#1177).
     """
+
+    module_name: str = ""
 
     def __init__(self) -> None:
         # dict[filename, dict[lineno, total_time_us]] for CPU time

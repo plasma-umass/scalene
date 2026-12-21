@@ -71,6 +71,65 @@ python3 -m pytest tests/test_coverup_83.py -v
 - **`scalene_accelerator.py`** - Generic accelerator interface
 - **`scalene_neuron.py`** - AWS Neuron support
 
+### Library Profilers (PyTorch, JAX, TensorFlow)
+
+- **`scalene_torch.py`**, **`scalene_jax.py`**, **`scalene_tensorflow.py`** -
+  wrap each framework's own profiler (started only with `--gpu`), merged
+  into per-line times by `LibraryProfilerRegistry`
+  (`scalene_library_registry.py`).
+- **Never import a framework at module level** (#1177). These modules are
+  imported by `scalene_profiler.py` on every run; when they imported their
+  framework, a program using none of them took 7 s under `scalene run --cpu`
+  (TensorFlow + JAX installed) instead of 0.7 s, and found them in
+  `sys.modules`. `is_*_available()` checks with `find_spec` only
+  (`module_installed()`); the framework is imported by the profiler's
+  `start()` (`_load_torch()` etc.).
+- **Profilers start when the program imports the framework.**
+  `start_all()` starts those whose `module_name` is already in
+  `sys.modules` and puts an `_ImportWatcher` at the front of
+  `sys.meta_path` for the rest: it wraps the real loader's `exec_module`
+  for that one module, so the profiler starts right after the framework
+  finishes importing, in the importing thread (never in a signal handler),
+  and then removes itself.
+- **The torch profiler records only in short sample windows**
+  (`TorchProfiler.step()`, called on every CPU sample). Processing a
+  window's events (`prof.events()`) runs in the signal handler and costs
+  ~20 us per op: a 0.25 s window of small CPU ops took 5 s. So windows are
+  sized to cost ~`_WINDOW_COST_TARGET` to process (the first ends at the
+  first CPU sample), one left long by a late sample is discarded, torch's
+  profiler is *off* between windows (recording continuously slowed CUDA
+  work ~25%), and stopping/restarting it counts against
+  `_PROCESS_BUDGET`. Totals are scaled by total time / sampled time.
+  Window lengths at most double (from `_FIRST_SAMPLE_WINDOW`): on CUDA the
+  first window spans device setup (few ops, no CPU samples for 150-250 ms),
+  and the 0.25 s window sized from it, landing in a loop of small ops, took
+  1.2 s to stop and process.
+- **The first torch profiler window records no Python stacks**
+  (`with_stack=False`; it isn't processed, and the next window ends at the
+  next CPU sample). Starting a `with_stack` profiler for the first time
+  while the program runs (at its `import torch`, or at a later CPU sample)
+  made later ops segfault in libtorch_python with corrupted registers in
+  ~25% of `--gpu` runs (torch 2.11, Python 3.13, NVIDIA T4G). A stackless
+  first window lasting until the first CPU sample: 0 crashes (see the
+  docstring for counts); a stackless session stopped at once only cut it to
+  ~6%. Master, which started the profiler before the program, never crashed
+  (0 of 86); later `with_stack` restarts are safe. Not reproduced without
+  Scalene: plain torch toggling a `with_stack` profiler from a signal
+  handler, an import hook, or with busy threads didn't crash. Ruled out:
+  restart frequency, the profiler being off between windows, signals during
+  the import, memory profiling, the line tracer, the C signal handler, the
+  `os` wrappers and replacement modules. Tests that drive `TorchProfiler`
+  directly call `step()` once after `start()`, as the first CPU sample would.
+- **Kineto keeps CUPTI attached after a profiling session** (torch 2.11,
+  CUDA): once torch's profiler has run, even CPU-only and stopped, small CUDA
+  ops stay ~30% slower for the rest of the process. This is most of what is
+  left of `--gpu`'s overhead on small CUDA ops (6.6 s vs 3.9 s unprofiled
+  and 4.4 s without the torch profiler; NVIDIA T4G).
+  `TEARDOWN_CUPTI=1` removes it (5.0 s), but **don't set it**: with it, plain torch
+  hangs at interpreter exit after a profiler session that starts before
+  CUDA is initialized (as Scalene's does, at `import torch`), and GPU kernel
+  time went missing (0.08 s of a true 0.25 s).
+
 ### Memory Profiling
 
 - **`scalene_memory_profiler.py`** - Memory profiling logic

@@ -921,6 +921,39 @@ class Scalene:
             set_cpu_signal_rearm_interval(Scalene.__args.cpu_sampling_rate)
 
     @staticmethod
+    @contextlib.contextmanager
+    def _sampling_paused() -> Generator[None, None, None]:
+        """Keep what runs inside out of the profile: stop the elapsed-time
+        clock, and make CPU samples taken meanwhile return at once.
+
+        Used when a library profiler starts because the program imported
+        its library (#1177): starting torch's profiler with CUDA tracing
+        takes ~0.85 s (NVIDIA T4G), which is Scalene's cost, and would
+        otherwise be charged to the program's ``import torch`` line.
+        """
+        stats = Scalene.__stats
+        profiling = stats.start_time > 0  # not while --off
+        was_in_handler = Scalene.__in_cpu_signal_handler
+        Scalene.__in_cpu_signal_handler = True
+        if profiling:
+            stats.stop_clock()
+        try:
+            yield
+        finally:
+            if profiling:
+                stats.start_clock()
+                # The next sample only re-initializes (see
+                # _cpu_signal_handler), so the pause isn't charged to the
+                # line it lands on.
+                Scalene.__last_signal_time = TimeInfo()
+            Scalene.__in_cpu_signal_handler = was_in_handler
+            if profiling and sys.platform != "win32":
+                # A sample skipped meanwhile didn't re-arm the timer.
+                Scalene.__signal_manager.restart_timer(
+                    Scalene.__last_cpu_interval or Scalene.__args.cpu_sampling_rate
+                )
+
+    @staticmethod
     def cpu_signal_handler(
         signum: SignumType,
         this_frame: FrameType | None,
@@ -1050,9 +1083,9 @@ class Scalene:
                 signal_deferral=signal_deferral,
                 signal_arrivals=signal_arrivals,
             )
-            # Advance library profiler schedules (e.g., torch profiler
-            # periodic flush) to keep memory bounded.
-            # See https://github.com/plasma-umass/scalene/issues/991
+            # Advance the torch profiler's schedule: it records only in
+            # short sample windows, whose events are processed here
+            # (#991, #1177).
             if Scalene.__torch_profiler is not None:
                 Scalene.__torch_profiler.step()
 
@@ -1627,7 +1660,7 @@ class Scalene:
         # Skip when gpu=False (i.e., --cpu-only mode) to avoid overhead
         if Scalene.__args.gpu:
             Scalene.__library_profilers.initialize()
-            Scalene.__library_profilers.start_all()
+            Scalene.__library_profilers.start_all(Scalene._sampling_paused)
             # Keep reference to torch profiler for MPS-specific handling
             for profiler in Scalene.__library_profilers.get_profilers():
                 if isinstance(profiler, TorchProfiler):

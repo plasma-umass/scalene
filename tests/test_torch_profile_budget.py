@@ -8,10 +8,11 @@ cost 7 s, because windows were 100 CPU samples long and samples are deferred
 while CUDA calls run.  Windows skipped by the old "every 5th window" rule
 were also dropped from the totals, under-reporting torch time.
 
-TorchProfiler now records short sample windows that are processed, and
-unprocessed skip windows in between that last until processing fits in the
-budget again (capped for memory), and scales the totals by recorded time /
-sampled time.
+TorchProfiler now records short sample windows that are processed, with
+torch's profiler off in the skip windows in between, which last until
+processing fits in the budget again; it scales the totals by total time /
+sampled time.  Sample windows are sized so that processing one takes about
+_WINDOW_COST_TARGET (#1177).
 
 These tests drive TorchProfiler with a fake profiler and a fake clock, so
 they need neither torch nor a GPU.
@@ -48,19 +49,25 @@ class FakeProf:
 
 
 def make_profiler(
-    monkeypatch: pytest.MonkeyPatch, cost_per_second: float
-) -> Tuple[TorchProfiler, FakeClock, List[str], List[float]]:
+    monkeypatch: pytest.MonkeyPatch,
+    cost_per_second: float,
+    stackless_first: bool = False,
+) -> Tuple[TorchProfiler, FakeClock, List[str], List[Tuple[float, bool]]]:
     """A TorchProfiler wired to fakes.  Processing a window records 1.0 us of
     torch time per second of window on line ("prog.py", 1), and advances the
     clock by ``cost_per_second`` per second of window (processing cost grows
-    with the events recorded)."""
+    with the events recorded).  The real first window records no stacks
+    and is not processed; with ``stackless_first`` False (most tests, which
+    are about sizing sample windows) the fake starts with stacks."""
     clock = FakeClock()
     monkeypatch.setattr(st.time, "perf_counter", clock)
     log: List[str] = []
-    windows: List[float] = []  # durations of all windows, for assertions
+    # (duration, torch profiler was running) of every window
+    windows: List[Tuple[float, bool]] = []
     tp = TorchProfiler()
 
     def start() -> bool:
+        tp._window_has_stacks = tp._windows_total > 0 or not stackless_first
         tp._profiler = FakeProf(clock, log)
         return True
 
@@ -72,7 +79,7 @@ def make_profiler(
     original_finish = tp._finish_window
 
     def finish(prof: Any, duration: float, process: bool) -> None:
-        windows.append(prof.ended - prof.started)
+        windows.append((duration, prof is not None))
         original_finish(prof, duration, process)
 
     monkeypatch.setattr(tp, "_start_profiler", start)
@@ -117,13 +124,31 @@ def test_totals_are_scaled_to_the_whole_run(monkeypatch: pytest.MonkeyPatch) -> 
     assert tp.line_times["prog.py"][1] == pytest.approx(tp._recorded_time)
 
 
-def test_windows_stay_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Very expensive processing makes skip windows want to be long; they are
-    # still capped, which keeps memory bounded (#991).
-    tp, clock, _, windows = make_profiler(monkeypatch, cost_per_second=100.0)
+def test_torch_profiler_runs_only_in_sample_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Very expensive processing makes skip windows long.  Torch's profiler
+    # is off during them (recording them slowed CUDA programs ~25%, #1177),
+    # so what it records stays short, which also bounds memory (#991).
+    tp, clock, log, windows = make_profiler(monkeypatch, cost_per_second=100.0)
+    in_skip_window = []
+    original_step = tp.step
+
+    def step() -> None:
+        original_step()
+        if tp._enabled and not tp._window_is_sample:
+            in_skip_window.append(tp._profiler is None)
+
+    tp.step = step  # type: ignore[method-assign]
     run_program(tp, clock, seconds=60.0)
     tp.stop()
-    assert max(windows) <= TorchProfiler._MAX_WINDOW + 0.011
+    recorded = [d for d, running in windows if running]
+    skipped = [d for d, running in windows if not running]
+    assert skipped and sum(skipped) > 10 * sum(recorded)
+    assert max(recorded) <= TorchProfiler._SAMPLE_WINDOW + 0.011
+    assert in_skip_window and all(in_skip_window)
+    # One exit per recorded window, none for skip windows.
+    assert log.count("exit") == len(recorded)
 
 
 def test_cheap_processing_samples_continuously(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -135,10 +160,10 @@ def test_cheap_processing_samples_continuously(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_short_run_still_processes_its_only_window(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Shorter than one sample window: the single window is processed at
-    # stop(), however expensive.
+    # Over before the first CPU sample ends the first window: the single
+    # window is processed at stop(), however expensive.
     tp, clock, _, _ = make_profiler(monkeypatch, cost_per_second=1000.0)
-    run_program(tp, clock, seconds=0.1)
+    clock.now += 0.1
     tp.stop()
     assert tp._windows_total == tp._windows_processed == 1
     assert tp.line_times["prog.py"][1] == pytest.approx(tp._recorded_time)
@@ -159,3 +184,180 @@ def test_reentrant_step_does_not_stop_the_profiler_twice(
     clock.now += TorchProfiler._SAMPLE_WINDOW + 0.01
     tp.step()
     assert log == ["exit"]
+
+
+def test_first_window_ends_at_the_first_sample(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A 0.25 s first window of small CPU ops held ~200k events and took 5 s
+    # to process, all inside the signal handler (#1177).
+    tp, clock, _, windows = make_profiler(monkeypatch, cost_per_second=20.0)
+    run_program(tp, clock, seconds=0.01)
+    assert [d for d, _ in windows] == [pytest.approx(0.01)]
+    assert tp._windows_processed == 1
+
+
+@pytest.mark.parametrize("cost_per_second", [0.5, 4.0, 20.0, 100.0])
+def test_each_processed_window_costs_about_the_target(
+    monkeypatch: pytest.MonkeyPatch, cost_per_second: float
+) -> None:
+    tp, clock, _, windows = make_profiler(monkeypatch, cost_per_second=cost_per_second)
+    costs: List[float] = []
+    original_process = tp._process_events_from
+
+    def process(prof: Any) -> None:
+        t = clock.now
+        original_process(prof)
+        costs.append(clock.now - t)
+
+    monkeypatch.setattr(tp, "_process_events_from", process)
+    run_program(tp, clock, seconds=120.0)
+    tp.stop()
+    assert len(costs) >= 3
+    # After the first, a window lasts until the next CPU sample past its
+    # length, so allow one sample interval (0.01 s) of overshoot.
+    target = TorchProfiler._WINDOW_COST_TARGET
+    for c in costs[1:]:
+        assert c <= max(target, cost_per_second * 0.01) + cost_per_second * 0.01 + 1e-9
+
+
+def test_cheap_windows_grow_to_the_maximum(monkeypatch: pytest.MonkeyPatch) -> None:
+    tp, clock, _, windows = make_profiler(monkeypatch, cost_per_second=0.01)
+    run_program(tp, clock, seconds=5.0)
+    tp.stop()
+    assert max(d for d, _ in windows) == pytest.approx(
+        TorchProfiler._SAMPLE_WINDOW, abs=0.011
+    )
+
+
+def test_window_left_long_by_a_late_sample_is_discarded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Many small ops: even a one-sample (10 ms) window costs 0.2 s.  A CPU
+    # sample arriving 0.25 s late once left a window that long, and
+    # processing it stalled the program for 5 s.
+    tp, clock, _, windows = make_profiler(monkeypatch, cost_per_second=20.0)
+    run_program(tp, clock, seconds=0.01)  # first window, processed
+    assert tp._windows_processed == 1
+    # Wait out the budget, then let the next sample window run long.
+    clock.now = tp._next_sample_at
+    tp.step()
+    assert tp._window_is_sample and tp._profiler is not None
+    processing_before = tp._processing_time
+    clock.now += 0.25
+    tp.step()
+    assert tp._windows_processed == 1
+    assert tp._processing_time == pytest.approx(processing_before)
+    # Its time still counts toward the whole run.
+    assert tp._recorded_time >= 0.25
+    # Nothing was processed, so the next window starts at once, and one of
+    # normal length is processed.
+    assert tp._window_is_sample and tp._profiler is not None
+    run_program(tp, clock, seconds=0.01)
+    assert tp._windows_processed == 2
+
+
+def test_first_stop_does_not_count_against_the_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Stopping torch's profiler the first time took 0.2 s on an NVIDIA T4G
+    # (later ~1 ms). Counted, it put the next sample window 3 s away, so a
+    # short program's only processed window was its warm-up (#1177).
+    tp, clock, _, _ = make_profiler(monkeypatch, cost_per_second=0.0)
+    original_exit = FakeProf.__exit__
+    exits = []
+
+    def slow_first_exit(self: FakeProf, *args: Any) -> None:
+        original_exit(self, *args)
+        exits.append(1)
+        clock.now += 0.2 if len(exits) == 1 else 0.001
+
+    monkeypatch.setattr(FakeProf, "__exit__", slow_first_exit)
+    run_program(tp, clock, seconds=1.0)
+    tp.stop()
+    assert tp._windows_processed >= 3
+    # Only the later (1 ms) stops count.
+    assert 0 < tp._processing_time <= 0.001 * len(exits) + 1e-9
+
+
+def test_cheap_first_window_does_not_size_a_long_second_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # On CUDA the first window spans device setup: long (no CPU samples for
+    # 150-250 ms) and cheap (few ops).  Sized from it, the next window was
+    # the full 0.25 s, landed in a loop of small ops, and took 1.2 s to stop
+    # and process (NVIDIA T4G, #1177).  Windows now at most double.
+    tp, clock, _, windows = make_profiler(monkeypatch, cost_per_second=0.0)
+    clock.now += 0.2  # setup: no CPU samples, nothing to process
+    tp.step()
+    assert tp._windows_processed == 1
+    # Now an expensive phase (many small ops).
+    costs: List[float] = []
+
+    def process(prof: Any) -> None:
+        length = prof.ended - prof.started
+        tp.line_times["prog.py"][1] += length
+        clock.now += 4.0 * length
+        costs.append(4.0 * length)
+
+    monkeypatch.setattr(tp, "_process_events_from", process)
+    run_program(tp, clock, seconds=30.0)
+    tp.stop()
+    sampled = [d for d, running in windows if running]
+    assert sampled[1] <= 2 * TorchProfiler._FIRST_SAMPLE_WINDOW + 0.01 + 1e-9
+    assert max(costs) <= 4.0 * (2 * TorchProfiler._FIRST_SAMPLE_WINDOW + 0.01) + 1e-9
+
+
+
+
+
+def test_first_window_records_no_stacks_and_is_not_processed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Starting a with_stack profiler for the first time while the program
+    # runs (at its `import torch`) made later ops crash intermittently in
+    # libtorch_python (NVIDIA T4G, #1177), so the first session records no
+    # stacks.  Its events can't be attributed: it is not processed, and
+    # the next window, with stacks, ends at the next CPU sample.
+    tp, clock, _, windows = make_profiler(
+        monkeypatch, cost_per_second=0.0, stackless_first=True
+    )
+    assert not tp._window_has_stacks
+    clock.now += 0.2  # setup: no CPU samples
+    tp.step()
+    assert windows == [(pytest.approx(0.2), True)]
+    assert tp._windows_processed == 0
+    assert tp._sampled_time == 0
+    assert tp._window_has_stacks
+    clock.now += 0.01
+    tp.step()
+    assert tp._windows_processed == 1
+    assert tp._sampled_time == pytest.approx(0.01)
+    # Unprocessed, the first window still counts toward the run's total
+    # time, so totals are scaled up for it.
+    assert tp._recorded_time == pytest.approx(0.21)
+
+
+def test_real_profiler_first_session_has_no_stacks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # _start_profiler itself passes with_stack=False only for the first session.
+    seen: List[bool] = []
+
+    class FakeProfile:
+        def __init__(self, activities: Any, with_stack: bool, record_shapes: bool) -> None:
+            seen.append(with_stack)
+
+        def __enter__(self) -> "FakeProfile":
+            return self
+
+    class FakeProfiler:
+        profile = FakeProfile
+
+    class FakeTorch:
+        profiler = FakeProfiler
+
+    monkeypatch.setattr(st, "_torch", FakeTorch)
+    tp = TorchProfiler()
+    assert tp._start_profiler()
+    tp._windows_total = 1
+    assert tp._start_profiler()
+    assert seen == [False, True]
