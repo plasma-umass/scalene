@@ -931,6 +931,9 @@ class ScaleneStatistics:
 
                 if x.memory_stats.max_footprint > self.memory_stats.max_footprint:
                     self.memory_stats.max_footprint = x.memory_stats.max_footprint
+                    self.memory_stats.max_footprint_python_fraction = (
+                        x.memory_stats.max_footprint_python_fraction
+                    )
                     self.memory_stats.max_footprint_loc = (
                         x.memory_stats.max_footprint_loc
                     )
@@ -1025,6 +1028,10 @@ class ScaleneStatistics:
                     x.memory_stats.memory_malloc_count,
                 )
                 self.increment_per_line_samples(
+                    self.memory_stats.memory_aggregate_footprint,
+                    x.memory_stats.memory_aggregate_footprint,
+                )
+                self.increment_per_line_samples(
                     self.memory_stats.memory_malloc_samples,
                     x.memory_stats.memory_malloc_samples,
                 )
@@ -1071,6 +1078,12 @@ class ScaleneStatistics:
                 self.memory_stats.memory_footprint_samples += (
                     x.memory_stats.memory_footprint_samples
                 )
+                growth, allocated = self.memory_stats.allocation_velocity
+                x_growth, x_allocated = x.memory_stats.allocation_velocity
+                self.memory_stats.allocation_velocity = (
+                    growth + x_growth,
+                    allocated + x_allocated,
+                )
 
                 # Merge async stats
                 self.increment_per_line_samples(
@@ -1080,6 +1093,9 @@ class ScaleneStatistics:
                 self.async_stats.total_async_await_samples += (
                     x.async_stats.total_async_await_samples
                 )
+                for fname, names_by_line in x.async_stats.async_task_names.items():
+                    for lineno, names in names_by_line.items():
+                        self.async_stats.async_task_names[fname][lineno].update(names)
                 # Merge async concurrency stats
                 for fname in x.async_stats.async_concurrency:
                     for lineno in x.async_stats.async_concurrency[fname]:
