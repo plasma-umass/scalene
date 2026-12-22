@@ -21,6 +21,13 @@ _cuda_available = False
 _mps_available = False
 _torch: Any = None
 
+try:
+    from scalene._frame_peek import in_trace_callback as _in_trace_callback
+except ImportError:  # an extension built before it existed
+
+    def _in_trace_callback() -> bool:
+        return False
+
 
 def _load_torch() -> bool:
     """Import torch (if needed) and record which devices it can use.
@@ -96,16 +103,21 @@ class TorchProfiler(ScaleneLibraryProfiler):
       is not counted: it is a one-time cost (0.2 s on an NVIDIA T4G, then
       ~1 ms), and counting it kept short programs from being sampled again.
 
-    The first window records no Python stacks (``with_stack=False``), so
-    it is not processed, and the next one ends at the next CPU sample.
-    Starting a ``with_stack`` profiler for the first time while the
-    program runs (as when it starts at the program's ``import torch``)
-    made later ops intermittently crash in libtorch_python with corrupted
-    registers (~25% of runs on an NVIDIA T4G, torch 2.11, Python 3.13).
-    A first stackless session stopped at once only cut that to ~6%; one
-    lasting until the first CPU sample, 0 of 60.  Starting it before the
-    program runs, as Scalene did when it imported torch itself, was also
-    safe (0 of 86).
+    ``step()`` does nothing while the handler runs inside a trace or
+    profile callback.  torch's profile callback (``with_stack``) calls
+    ``repr()`` on each C callable the first time a session sees it, which
+    can run Python code and so Scalene's signal handler; stopping the
+    profiler there freed the state the callback then wrote to, crashing
+    in libtorch_python (torch 2.11, Python 3.13; reproduced without
+    Scalene).  Guarded, 0 of 90 runs crashed (3 of 30 unguarded with a
+    ``with_stack`` first window); it postponed one window end in 24 runs,
+    by 24 ms.
+
+    The first window also records no Python stacks (``with_stack=False``),
+    so it is not processed, and the next one ends at the next CPU sample.
+    Before the guard, this cut crashes from ~25% of ``--gpu`` runs to
+    ~0.6%: the first session after ``import torch`` meets the most new
+    callables.
 
     Per-line totals are scaled by total time / sampled time, so they
     estimate the whole run.
@@ -413,6 +425,10 @@ class TorchProfiler(ScaleneLibraryProfiler):
         else:
             due = now >= self._next_sample_at
         if not due:
+            return
+        # Not while torch's profile callback is running below this handler:
+        # stopping the profiler frees the state that callback is writing to.
+        if _in_trace_callback():
             return
         self._in_step = True
         try:

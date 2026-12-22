@@ -104,22 +104,29 @@ python3 -m pytest tests/test_coverup_83.py -v
   first window spans device setup (few ops, no CPU samples for 150-250 ms),
   and the 0.25 s window sized from it, landing in a loop of small ops, took
   1.2 s to stop and process.
+- **Never stop torch's profiler inside a trace callback.** `step()`
+  returns at once when `scalene._frame_peek.in_trace_callback()`
+  (`tstate->tracing > 0`) is true. torch's `with_stack` profile callback
+  (`PythonTracer::pyProfileFn`) calls `repr()` on each C callable the first
+  time a session sees it (`ValueCache::store<PyCCall>`); that can run
+  Python code, so CPython runs pending signal handlers *inside* the
+  callback, and a window stop there frees the tracer state the callback
+  then writes to: SIGSEGV in `pyProfileFn` or `abort()` in `free()` under
+  `flat_hash_map::emplace_new_key` (torch 2.11, Python 3.13; gdb showed the
+  stop's backtrace running under `pyProfileFn` -> `pybind11::repr`).
+  Plain torch reproduces it (a SIGALRM handler toggling a CPU-only
+  `with_stack` profiler every 5 ms: 10 of 10 runs). Guarded: 0 of 90
+  Scalene runs crashed vs 3 of 30; it postponed one window end in 24 runs.
 - **The first torch profiler window records no Python stacks**
   (`with_stack=False`; it isn't processed, and the next window ends at the
-  next CPU sample). Starting a `with_stack` profiler for the first time
-  while the program runs (at its `import torch`, or at a later CPU sample)
-  made later ops segfault in libtorch_python with corrupted registers in
-  ~25% of `--gpu` runs (torch 2.11, Python 3.13, NVIDIA T4G). A stackless
-  first window lasting until the first CPU sample: 0 crashes (see the
-  docstring for counts); a stackless session stopped at once only cut it to
-  ~6%. Master, which started the profiler before the program, never crashed
-  (0 of 86); later `with_stack` restarts are safe. Not reproduced without
-  Scalene: plain torch toggling a `with_stack` profiler from a signal
-  handler, an import hook, or with busy threads didn't crash. Ruled out:
-  restart frequency, the profiler being off between windows, signals during
-  the import, memory profiling, the line tracer, the C signal handler, the
-  `os` wrappers and replacement modules. Tests that drive `TorchProfiler`
-  directly call `step()` once after `start()`, as the first CPU sample would.
+  next CPU sample). Before the guard above, this cut `--gpu` crashes from
+  ~25% to ~0.6% (the first session after `import torch` meets the most new
+  callables). Tests that drive `TorchProfiler` directly call `step()` once
+  after `start()`, as the first CPU sample would.
+- **macOS builds probe `-arch` support with the build's own flags**
+  (`compiler_archs()` in `setup.py`; `ARCHFLAGS`, if set, wins). Probing
+  without them made conda-forge's osx-64 build (`-march=core2`) try arm64
+  slices too and fail.
 - **Kineto keeps CUPTI attached after a profiling session** (torch 2.11,
   CUDA): once torch's profiler has run, even CPU-only and stopped, small CUDA
   ops stay ~30% slower for the rest of the process. This is most of what is
