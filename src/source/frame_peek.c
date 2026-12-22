@@ -172,10 +172,26 @@ static int scalene_peek_frame(PyThreadState* tstate, uintptr_t* code_out,
 #endif
 }
 
+// True while the current thread is inside a trace or profile callback
+// (CPython counts these in tstate->tracing). A Python signal handler can run
+// nested inside one: torch's profile callback calls repr() on each new C
+// callable, which can run Python code and so pending signal handlers.
+static PyObject* in_trace_callback(PyObject* self, PyObject* unused) {
+  (void)self;
+  (void)unused;
+  return PyBool_FromLong(PyThreadState_Get()->tracing > 0);
+}
+
+static PyMethodDef frame_peek_methods[] = {
+    {"in_trace_callback", in_trace_callback, METH_NOARGS,
+     "True while this thread runs inside a trace or profile callback."},
+    {NULL, NULL, 0, NULL},
+};
+
 static struct PyModuleDef frame_peek_module = {
     PyModuleDef_HEAD_INIT, "_frame_peek",
     "Signal-safe peek at a thread's current Python frame (issue #466).", -1,
-    NULL,
+    frame_peek_methods,
 };
 
 PyMODINIT_FUNC PyInit__frame_peek(void) {

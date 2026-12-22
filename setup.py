@@ -27,10 +27,18 @@ if sys.platform == "darwin":
         execve(sys.executable, [sys.executable] + sys.argv, newenv)
 
 
-def compiler_archs(compiler: str):
-    """Discovers what platforms the given compiler supports; intended for MacOS use"""
+def compiler_archs(compiler: str, flags=()):
+    """Discovers what platforms the given compiler supports, with the flags the
+    build compiles with (a flag like -march=core2 rules out arm64);
+    intended for MacOS use. ARCHFLAGS, if set, is used as is."""
+    import shlex
     import subprocess
     import tempfile
+
+    if environ.get("ARCHFLAGS"):
+        arch_flags = shlex.split(environ["ARCHFLAGS"])
+        print(f"Using ARCHFLAGS: {arch_flags}")
+        return arch_flags
 
     print(f"Compiler: {compiler}")
     arch_flags = []
@@ -42,7 +50,8 @@ def compiler_archs(compiler: str):
             cpp.write_text("int main() {return 0;}\n")
             out = Path(tmpdir) / "a.out"
             p = subprocess.run(
-                [compiler, "-arch", arch, str(cpp), "-o", str(out)], capture_output=True
+                [compiler, *flags, "-arch", arch, str(cpp), "-o", str(out)],
+                capture_output=True,
             )
             if p.returncode == 0:
                 arch_flags += ["-arch", arch]
@@ -287,7 +296,9 @@ class BuildExtCommand(setuptools.command.build_ext.build_ext):
             # seems to be to customize a build_ext and look at its internal flags :(
             # Also, note that self.plat_name here isn't "...-universal2" even if that
             # is what we're building; that's only in bdist_wheel.plat_name.
-            arch_flags += compiler_archs(self.compiler.compiler_cxx[0])
+            arch_flags += compiler_archs(
+                self.compiler.compiler_cxx[0], self.compiler.compiler_so[1:]
+            )
             for ext in self.extensions:
                 # While the flags _could_ be different between the programs used for
                 # C and C++ compilation and linking, we have no way to adapt them here,

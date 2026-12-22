@@ -361,3 +361,48 @@ def test_real_profiler_first_session_has_no_stacks(
     tp._windows_total = 1
     assert tp._start_profiler()
     assert seen == [False, True]
+
+
+def test_step_waits_while_a_trace_callback_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # torch's profile callback calls repr() on each new C callable, which can
+    # run Python code and so Scalene's signal handler; stopping the profiler
+    # there freed the state the callback was writing to (SIGSEGV).  step()
+    # leaves the window alone until the next sample outside the callback.
+    tp, clock, log, windows = make_profiler(monkeypatch, cost_per_second=0.0)
+    inside = [True]
+    monkeypatch.setattr(st, "_in_trace_callback", lambda: inside[0])
+    clock.now += TorchProfiler._SAMPLE_WINDOW + 0.01
+    tp.step()
+    assert log == [] and windows == []
+    inside[0] = False
+    clock.now += 0.01
+    tp.step()
+    assert log == ["exit"]
+    assert [d for d, _ in windows] == [
+        pytest.approx(TorchProfiler._SAMPLE_WINDOW + 0.02)
+    ]
+
+
+def test_in_trace_callback_is_true_only_inside_one() -> None:
+    import sys
+
+    fp = pytest.importorskip("scalene._frame_peek")
+    if not hasattr(fp, "in_trace_callback"):
+        pytest.skip("scalene._frame_peek predates in_trace_callback")
+    seen: List[bool] = []
+
+    def profile(frame: Any, event: str, arg: Any) -> None:
+        if not seen:
+            seen.append(fp.in_trace_callback())
+
+    assert fp.in_trace_callback() is False
+    old = sys.getprofile()
+    sys.setprofile(profile)
+    try:
+        (lambda: None)()
+    finally:
+        sys.setprofile(old)
+    assert seen == [True]
+    assert st._in_trace_callback is fp.in_trace_callback
