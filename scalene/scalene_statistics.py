@@ -1117,9 +1117,7 @@ class ScaleneStatistics:
                     x.async_stats.total_async_await_samples
                 )
                 for fname in x.async_stats.async_task_names:
-                    for lineno, names in x.async_stats.async_task_names[
-                        fname
-                    ].items():
+                    for lineno, names in x.async_stats.async_task_names[fname].items():
                         self.async_stats.async_task_names[fname][lineno].update(names)
                 # Merge async concurrency stats
                 for fname in x.async_stats.async_concurrency:
