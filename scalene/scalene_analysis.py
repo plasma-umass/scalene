@@ -113,11 +113,11 @@ class ScaleneAnalysis:
                 assert node.end_lineno
                 for line in range(node.lineno, node.end_lineno + 1):
                     classes[line] = (node.lineno, node.end_lineno)
-            if isinstance(node, (ast.For, ast.While)):
+            if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
                 assert node.end_lineno
                 for line in range(node.lineno, node.end_lineno + 1):
                     loops[line] = (node.lineno, node.end_lineno)
-            if isinstance(node, ast.FunctionDef):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 assert node.end_lineno
                 for line in range(node.lineno, node.end_lineno + 1):
                     functions[line] = (node.lineno, node.end_lineno)
@@ -200,6 +200,7 @@ class ScaleneAnalysis:
                 ]
                 curr_is_block_not_loop = node.__class__ in [
                     ast.With,
+                    ast.AsyncWith,
                     ast.If,
                     ast.ClassDef,
                     ast.FunctionDef,
