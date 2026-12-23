@@ -28,7 +28,7 @@ class ScaleneLeakAnalysis:
             frees = item[1]
             # Successful reclamations are given by the number of frees.
             # Failures - no reclamations seen - are given by the number of allocs with no matching frees (allocs - frees).
-            expected_leak = 1.0 - (frees + 1) / (allocs - frees + 2)
+            expected_leak = ScaleneStatistics.leak_likelihood(allocs, frees)
 
             if (
                 expected_leak >= 1.0 - ScaleneLeakAnalysis.leak_reporting_threshold

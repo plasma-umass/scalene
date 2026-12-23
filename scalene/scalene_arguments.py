@@ -150,6 +150,9 @@ CHILD_PROPAGATED_ARGS: Tuple[ChildArgSpec, ...] = (
     ChildArgSpec("profile_system_libraries", "--profile-system-libraries"),
     ChildArgSpec("stacks", "--no-stacks", invert=True),
     ChildArgSpec("async_profile", "--no-async", invert=True),
+    # Children merge their leak scores into the parent's profile, so a
+    # parent with the leak detector off must turn it off in them too.
+    ChildArgSpec("memory_leak_detector", "--no-memory-leak-detector", invert=True),
     ChildArgSpec("profile_only", "--profile-only", takes_value=True),
     ChildArgSpec("profile_exclude", "--profile-exclude", takes_value=True),
     # Not scope-affecting, but must match the parent: the child's

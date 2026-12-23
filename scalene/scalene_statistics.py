@@ -903,6 +903,12 @@ class ScaleneStatistics:
             for lineno in src[filename]:
                 dest[filename][lineno] += src[filename][lineno]
 
+    @staticmethod
+    def leak_likelihood(allocs: int, frees: int) -> float:
+        """Likelihood that a line leaks, from its sampled mallocs and frees
+        (Laplace's rule of succession)."""
+        return 1.0 - (frees + 1) / (allocs - frees + 2)
+
     def merge_stats(self, the_dir_name: pathlib.Path) -> None:
         """Merge all statistics in a given directory."""
         the_dir = pathlib.Path(the_dir_name)
@@ -934,6 +940,18 @@ class ScaleneStatistics:
                     self.memory_stats.max_footprint_loc = (
                         x.memory_stats.max_footprint_loc
                     )
+                    # The Python share belongs to the process with the peak.
+                    self.memory_stats.max_footprint_python_fraction = (
+                        x.memory_stats.max_footprint_python_fraction
+                    )
+                # Allocation velocity is (MB, MB of Python) over the run:
+                # the processes' growth adds up.
+                self.memory_stats.allocation_velocity = (
+                    self.memory_stats.allocation_velocity[0]
+                    + x.memory_stats.allocation_velocity[0],
+                    self.memory_stats.allocation_velocity[1]
+                    + x.memory_stats.allocation_velocity[1],
+                )
                 self.memory_stats.current_footprint = max(
                     self.memory_stats.current_footprint,
                     x.memory_stats.current_footprint,
@@ -1040,6 +1058,24 @@ class ScaleneStatistics:
                     self.memory_stats.memory_free_count,
                     x.memory_stats.memory_free_count,
                 )
+                # Average memory per line is aggregate / malloc count, and
+                # the counts are summed above, so the aggregates must be too.
+                self.increment_per_line_samples(
+                    self.memory_stats.memory_aggregate_footprint,
+                    x.memory_stats.memory_aggregate_footprint,
+                )
+                # A leak is a property of one process's heap: keep, per
+                # line, the (mallocs, frees) of the process most likely to
+                # leak there.  Summing would let several processes that
+                # each show too little evidence (their frees at exit go
+                # unrecorded) add up to a reported leak.
+                for fname in x.memory_stats.leak_score:
+                    for lineno, score in x.memory_stats.leak_score[fname].items():
+                        mine = self.memory_stats.leak_score[fname].get(lineno)
+                        if mine is None or self.leak_likelihood(
+                            *score
+                        ) > self.leak_likelihood(*mine):
+                            self.memory_stats.leak_score[fname][lineno] = score
 
                 # Restore bytei_map and memory_max_footprint handling
                 for filename in x.bytei_map:
@@ -1080,6 +1116,11 @@ class ScaleneStatistics:
                 self.async_stats.total_async_await_samples += (
                     x.async_stats.total_async_await_samples
                 )
+                for fname in x.async_stats.async_task_names:
+                    for lineno, names in x.async_stats.async_task_names[
+                        fname
+                    ].items():
+                        self.async_stats.async_task_names[fname][lineno].update(names)
                 # Merge async concurrency stats
                 for fname in x.async_stats.async_concurrency:
                     for lineno in x.async_stats.async_concurrency[fname]:

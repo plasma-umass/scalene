@@ -169,6 +169,13 @@ python3 -m pytest tests/test_coverup_83.py -v
   child (`scalene run --pid=<controller>`), dumps its stats, and
   `ScaleneStatistics.merge_stats` folds them into one profile — per-line
   samples summed, `elapsed_time` maxed, which is correct for parallel workers.
+  Every pickled field must be merged (#1180): per-line memory aggregates and
+  allocation velocity are summed (average = aggregate / summed count), the
+  Python share of the peak goes with `max_footprint`, task names are
+  unioned, and leak scores keep, per line, the process most likely to leak
+  (#1181; summing let weak per-process evidence add up to a false leak).
+  A parent with the leak detector off passes `--no-memory-leak-detector`
+  (hidden) to its children.
   `-n 0` is *not* distributed (xdist leaves `dist == "no"`) and stays
   in-process. `--cpu-only` is passed on this re-exec unless the user asked for
   memory/GPU, so `--scalene` keeps meaning CPU.

@@ -271,3 +271,29 @@ def test_spawn_pool_with_custom_allocation_sampling_window():
             f"rc={proc.returncode}\nstdout={proc.stdout[-1000:]}\n"
             f"stderr={proc.stderr[-2000:]}"
         )
+
+
+def test_leak_detector_propagation_only_when_disabled():
+    # Children merge their leak scores into the parent's profile (#1181), so
+    # a parent with the leak detector off (e.g. from a YAML config) turns it
+    # off in them; on is the default and needs no flag.
+    enabled = Scalene._build_child_cmdline(
+        _ns(memory_leak_detector=True), "/tmp", 42
+    )
+    disabled = Scalene._build_child_cmdline(
+        _ns(memory_leak_detector=False), "/tmp", 42
+    )
+    assert "--no-memory-leak-detector" not in enabled
+    assert "--no-memory-leak-detector" in disabled
+
+
+def test_no_memory_leak_detector_flag_parses():
+    from scalene.scalene_parseargs import ScaleneParseArgs
+
+    argv = sys.argv
+    try:
+        sys.argv = ["scalene", "run", "--no-memory-leak-detector", "prog.py"]
+        args, _ = ScaleneParseArgs.parse_args()
+    finally:
+        sys.argv = argv
+    assert args.memory_leak_detector is False

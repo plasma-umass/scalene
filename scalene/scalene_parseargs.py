@@ -513,6 +513,14 @@ class ScaleneParseArgs:
                 else advanced_help
             ),
         )
+        # Hidden: how a parent with the detector off (e.g. from a YAML
+        # config) turns it off in the child processes it profiles.
+        parser.add_argument(
+            "--no-memory-leak-detector",
+            dest="memory_leak_detector",
+            action="store_false",
+            help=argparse.SUPPRESS,
+        )
         parser.add_argument(
             "--profile-system-libraries",
             dest="profile_system_libraries",
