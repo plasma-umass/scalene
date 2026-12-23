@@ -486,7 +486,9 @@ class Scalene:
                 if value:
                     parts.append(f"{spec.flag}={quote(str(value))}")
             else:
-                emit = (not value) if spec.invert else bool(value)
+                # Inverted flags turn off a default-on option: emit them only
+                # when the parent explicitly has it off.
+                emit = (value is False) if spec.invert else bool(value)
                 if emit:
                     parts.append(spec.flag)
 
