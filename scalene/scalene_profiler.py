@@ -1678,7 +1678,7 @@ class Scalene:
             exec(code, the_globals, the_locals)
         except SystemExit as se:
             # Intercept sys.exit and propagate the error code.
-            exit_status = se.code if isinstance(se.code, int) else 1
+            exit_status = Scalene._exit_status(se.code)
         except KeyboardInterrupt:
             # Cleanly handle keyboard interrupts (quits execution and dumps the profile).
             print("Scalene execution interrupted.", file=sys.stderr)
@@ -1827,6 +1827,20 @@ class Scalene:
                 )
 
         return exit_status
+
+    @staticmethod
+    def _exit_status(code: object) -> int:
+        """Return the exit status Python would use for a SystemExit's code.
+
+        None means success. Anything that isn't an integer is an error message:
+        Python prints it to stderr and exits with status 1.
+        """
+        if code is None:
+            return 0
+        if isinstance(code, int):
+            return code
+        print(code, file=sys.stderr)
+        return 1
 
     @staticmethod
     def _process_args(args: argparse.Namespace) -> None:
@@ -2112,7 +2126,7 @@ class Scalene:
                             try:
                                 exec(compile(code_to_exec, "-c", "exec"))
                             except SystemExit as se:
-                                sys.exit(se.code if isinstance(se.code, int) else 1)
+                                sys.exit(Scalene._exit_status(se.code))
                             except Exception:
                                 traceback.print_exc()
                                 sys.exit(1)
@@ -2270,7 +2284,7 @@ class Scalene:
                     print("Scalene: no input file specified.", file=sys.stderr)
                 sys.exit(1)
         except SystemExit as e:
-            exit_status = e.code if isinstance(e.code, int) else 1
+            exit_status = Scalene._exit_status(e.code)
 
         except StopJupyterExecution:
             pass
