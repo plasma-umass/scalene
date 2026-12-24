@@ -1958,6 +1958,16 @@ class Scalene:
         )
 
     @staticmethod
+    def _is_script(path: str) -> bool:
+        """Whether path is an existing file that is not a binary, like an
+        interpreter given in front of the program (`python prog.py`)."""
+        try:
+            with open(os.path.expanduser(path), "rb") as f:
+                return b"\0" not in f.read(1024)
+        except OSError:
+            return False
+
+    @staticmethod
     def run_profiler(
         args: argparse.Namespace, left: list[str], is_jupyter: bool = False
     ) -> None:
@@ -2173,6 +2183,10 @@ class Scalene:
 
                 # Look for something ending in '.py'. Treat the first one as our executable.
                 progs = [x for x in sys.argv if re.match(r".*\.py$", x)]
+                # A script may lack the suffix (console scripts do), in which
+                # case any '.py' file is one of its arguments.
+                if sys.argv and Scalene._is_script(sys.argv[0]):
+                    progs.insert(0, sys.argv[0])
                 # Just in case that didn't work, try sys.argv[0] and __file__.
                 with contextlib.suppress(Exception):
                     progs.extend((sys.argv[0], __file__))
