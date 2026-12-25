@@ -86,6 +86,7 @@ Scalene uses a verb-based command structure with two main commands: `run` (to pr
 # Profile a program (saves to scalene-profile.json)
 scalene run your_prog.py
 python3 -m scalene run your_prog.py              # equivalent alternative
+scalene run -m mypackage                         # profile a module, like python3 -m mypackage
 
 # View a profile
 scalene view                                     # open profile in browser
