@@ -5,6 +5,7 @@ the SME-detection helper. They run on any platform — the sampler is just a
 background thread that calls a handler, so we can drive it with a fake
 handler and fake sample queues without needing real SME hardware.
 """
+import subprocess
 import sys
 import threading
 import time
@@ -88,6 +89,16 @@ def test_sampler_stop_is_idempotent_and_prompt():
     assert time.perf_counter() - t0 < 2.0
     # Double stop is harmless.
     sampler.stop()
+
+
+def test_running_sampler_does_not_block_process_exit():
+    """Python joins all non-daemon threads when the main thread ends, before Scalene
+    stops the sampler in a forked multiprocessing worker."""
+    program = (
+        "from scalene.scalene_mac_sampler import MacThreadSampler\n"
+        "MacThreadSampler().start(lambda s, f: None, 1, 0.01)\n"
+    )
+    subprocess.run([sys.executable, "-c", program], check=True, timeout=60)
 
 
 class _FakeSigQueue:
