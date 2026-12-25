@@ -1,8 +1,9 @@
 # Import the necessary libraries.
+import os
 import signal
 import sys
 from types import FrameType
-from typing import Callable, List, Optional, Tuple, Union
+from typing import Callable, List, NoReturn, Optional, Tuple, Union
 
 if sys.version_info >= (3, 10):
     from typing import TypeAlias
@@ -16,6 +17,23 @@ SignumType: TypeAlias = Union[
     None,
 ]
 SignalHandlerFunction: TypeAlias = Callable[[SignumType, Optional[FrameType]], None]
+
+# Bound at import, before Scalene replaces them for the profiled program.
+_orig_signal = signal.signal
+_orig_raise_signal = signal.raise_signal
+_orig_exit = os._exit
+
+
+def die_from_sigterm() -> NoReturn:
+    """End this process the way an unhandled SIGTERM would. Main thread only.
+
+    Exiting with status 143 (128 + SIGTERM) only looks the same to a shell: a
+    Python parent sees 143 instead of -SIGTERM as the exit code.
+    """
+    _orig_signal(signal.SIGTERM, signal.SIG_DFL)
+    _orig_raise_signal(signal.SIGTERM)
+    # Reached only if this thread blocks SIGTERM.
+    _orig_exit(128 + signal.SIGTERM)
 
 
 class ScaleneSignals:

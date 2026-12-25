@@ -93,7 +93,7 @@ from scalene.scalene_output import ScaleneOutput
 from scalene.scalene_parseargs import ScaleneParseArgs, StopJupyterExecution
 from scalene.scalene_preload import ScalenePreload
 from scalene.scalene_signal_manager import ScaleneSignalManager
-from scalene.scalene_signals import ScaleneSignals, SignumType
+from scalene.scalene_signals import ScaleneSignals, SignumType, die_from_sigterm
 from scalene.scalene_sigqueue import ScaleneSigQueue
 from scalene.scalene_statistics import (
     Address,
@@ -187,7 +187,6 @@ class Scalene:
 
     __in_jupyter = False  # are we running inside a Jupyter notebook
     __start_time = 0  # start of profiling, in nanoseconds
-    __sigterm_exit_code = 143
     # Whether the current profiler is a child
     __is_child = -1
     # the pid of the primary profiler
@@ -295,7 +294,6 @@ class Scalene:
     client_timer: ScaleneClientTimer = ScaleneClientTimer()
 
     __orig_signal = signal.signal
-    __orig_exit = os._exit
     __orig_raise_signal = signal.raise_signal
     __lifecycle_disabled = False
 
@@ -703,11 +701,10 @@ class Scalene:
         signum: SignumType,
         this_frame: FrameType | None,
     ) -> None:
-        """Handle terminate signals."""
+        """Save the profile, then let the signal terminate the process."""
         Scalene.stop()
         Scalene.output_profile()
-
-        Scalene.__orig_exit(Scalene.__sigterm_exit_code)
+        die_from_sigterm()
 
     @staticmethod
     def malloc_signal_handler(
