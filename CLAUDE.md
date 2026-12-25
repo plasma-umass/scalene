@@ -746,6 +746,12 @@ Scalene uses several Unix signals for profiling. The signal assignments are in `
 | `SIGXCPU` | malloc tracking | Unix |
 | `SIGXFSZ` | free tracking | Unix |
 
+`SIGTERM` is also handled (not on Windows), to save the profile. The handler
+then calls `die_from_sigterm()`, which restores the default action and
+re-raises the signal: exiting with 143 looks the same to a shell, but gives a
+Python parent an exit code of 143 instead of -15. The relaunching process
+(`setup_preload()`) does the same when its child dies that way.
+
 ### Signal Conflicts with Libraries
 
 Libraries like PyTorch Lightning may also use these signals. The `replacement_signal_fns.py` module handles conflicts:
