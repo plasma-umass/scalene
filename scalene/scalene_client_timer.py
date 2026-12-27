@@ -58,6 +58,11 @@ class ScaleneClientTimer:
         is_done = self.remaining_seconds <= 0
         if is_done:
             self.delay_elapsed = True
+            if self.interval <= 0:
+                # A one-shot timer: disarm it, or it would go off again at
+                # every sample. This has to happen before the client's
+                # handler runs, since the handler may set the timer again.
+                self.reset()
         return (
             is_done,
             self.remaining_interval if is_done else self.remaining_seconds,

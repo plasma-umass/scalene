@@ -125,6 +125,31 @@ def test_wait_for_own_alarm(tmp_path: Path, options: tuple) -> None:
     assert "done" in r.stdout
 
 
+ONE_SHOT_TIMER = """
+    import signal, time
+
+    calls = 0
+
+    def handler(*_):
+        global calls
+        calls += 1
+
+    signal.signal(signal.SIGALRM, handler)
+    signal.setitimer(signal.ITIMER_REAL, 0.05)
+    while not calls:
+        time.sleep(0.01)
+    time.sleep(0.5)  # Scalene samples every 10 ms
+    print(f"calls: {calls}")
+"""
+
+
+@pytest.mark.parametrize("options", [(), ("--cpu-only",)], ids=["memory", "cpu-only"])
+def test_one_shot_timer_fires_once(tmp_path: Path, options: tuple) -> None:
+    r = _scalene(tmp_path, ONE_SHOT_TIMER, *options)
+    assert r.returncode == 0, r.stderr
+    assert "calls: 1" in r.stdout.splitlines()
+
+
 def test_signal_just_before_a_wait_is_not_lost(tmp_path: Path, helper: Path) -> None:
     r = _scalene(
         tmp_path,
@@ -252,3 +277,34 @@ def test_wall_clock_timer_reloads_until_rearmed() -> None:
         _signal.setitimer(signal.ITIMER_REAL, 0)
         _signal.setitimer(signal.ITIMER_VIRTUAL, 0)
         _signal.signal(signal.SIGALRM, old if old is not None else _signal.SIG_DFL)
+
+
+def test_client_timer_one_shot() -> None:
+    from scalene.scalene_client_timer import ScaleneClientTimer
+
+    timer = ScaleneClientTimer()
+    timer.set_itimer(0.05, 0.0)
+    assert timer.yield_next_delay(0.03) == (False, pytest.approx(0.02))
+    assert timer.is_set
+    # Expired: disarmed by the time the program's handler runs, so that a
+    # timer the handler sets stays set.
+    assert timer.yield_next_delay(0.03) == (True, 0.0)
+    assert not timer.is_set
+    assert timer.get_itimer() == (0.0, 0.0)
+
+    timer.set_itimer(0.05, 0.0)
+    assert timer.is_set
+    assert timer.yield_next_delay(0.06) == (True, 0.0)
+    assert not timer.is_set
+
+
+def test_client_timer_with_interval_keeps_firing() -> None:
+    from scalene.scalene_client_timer import ScaleneClientTimer
+
+    timer = ScaleneClientTimer()
+    timer.set_itimer(0.05, 0.02)
+    assert timer.yield_next_delay(0.06) == (True, 0.02)
+    for _ in range(3):
+        assert timer.is_set
+        assert timer.yield_next_delay(0.01) == (False, pytest.approx(0.01))
+        assert timer.yield_next_delay(0.02) == (True, 0.02)
