@@ -95,3 +95,47 @@ stacks: true
     assert args.stacks is False
     assert args.off is True
     assert args.on is False
+
+
+@pytest.mark.parametrize(
+    "yaml_text,cli_args,attr,expected",
+    [
+        ("stacks: false", ["--stacks"], "stacks", True),
+        (
+            "memory-leak-detector: false",
+            ["--memory-leak-detector"],
+            "memory_leak_detector",
+            True,
+        ),
+        (
+            "cpu-sampling-rate: 0.05",
+            ["--cpu-sampling-rate", "0.01"],
+            "cpu_sampling_rate",
+            0.01,
+        ),
+        (
+            "cpu-percent-threshold: 5",
+            ["--cpu-percent-threshold=1"],
+            "cpu_percent_threshold",
+            1,
+        ),
+        (
+            "outfile: my.json",
+            ["-o", "scalene-profile.json"],
+            "outfile",
+            "scalene-profile.json",
+        ),
+        ("memory: true", ["--cpu-only"], "memory", False),
+        ("gpu: true", ["--cpu-only"], "gpu", False),
+    ],
+)
+def test_cli_wins_over_config_even_at_default_value(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    yaml_text: str,
+    cli_args: List[str],
+    attr: str,
+    expected: object,
+) -> None:
+    args = _parse_with_config(monkeypatch, tmp_path, yaml_text, extra_cli_args=cli_args)
+    assert getattr(args, attr) == expected
