@@ -30,12 +30,15 @@ class ScaleneSigQueue:
 
     def stop(self) -> None:
         """Stop processing."""
-        if self.thread:
+        # The SIGTERM handler calls this too, and may interrupt a stop() that is
+        # already joining. Joining the same thread again can then deadlock, so
+        # forget the thread before joining it.
+        thread, self.thread = self.thread, None
+        if thread:
             self.queue.put(None)
             # We need to join all threads before a fork() to avoid an inconsistent
             # state, locked mutexes, etc.
-            self.thread.join()
-            self.thread = None
+            thread.join()
 
     def run(self) -> None:
         """Run the function processing items until stop is called.
