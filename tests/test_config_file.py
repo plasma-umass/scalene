@@ -139,3 +139,27 @@ def test_cli_wins_over_config_even_at_default_value(
 ) -> None:
     args = _parse_with_config(monkeypatch, tmp_path, yaml_text, extra_cli_args=cli_args)
     assert getattr(args, attr) == expected
+
+
+@pytest.mark.parametrize("key", ["on", "off"])
+@pytest.mark.parametrize("quote", ["", '"'])
+def test_on_and_off_keys(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture,
+    key: str,
+    quote: str,
+) -> None:
+    """YAML reads an unquoted `on` or `off` as a boolean, even as a key."""
+    args = _parse_with_config(monkeypatch, tmp_path, f"{quote}{key}{quote}: true")
+    assert (args.on, args.off) == (key == "on", key == "off")
+    assert "unknown config option" not in capsys.readouterr().err
+
+
+def test_other_boolean_keys_are_unknown_options(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    args = _parse_with_config(monkeypatch, tmp_path, "no: true\nstacks: off")
+    assert args.off is False
+    assert args.stacks is False  # values are still booleans
+    assert "unknown config option 'no'" in capsys.readouterr().err

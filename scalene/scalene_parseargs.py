@@ -121,6 +121,20 @@ class StopJupyterExecution(Exception):
         pass
 
 
+class _ConfigLoader(yaml.SafeLoader):
+    """Loads config files, keeping the keys `on` and `off` as strings.
+
+    YAML 1.1 reads them, unquoted, as the booleans True and False.
+    """
+
+    def construct_mapping(self, node: Any, deep: bool = False) -> Dict[Any, Any]:
+        if isinstance(node, yaml.MappingNode):
+            for key, _ in node.value:
+                if key.tag == "tag:yaml.org,2002:bool":
+                    key.tag = "tag:yaml.org,2002:str"
+        return super().construct_mapping(node, deep=deep)
+
+
 class ScaleneParseArgs:
     # Mapping from YAML config keys to argparse dest names
     # This allows users to use either style in their config files
@@ -188,7 +202,7 @@ class ScaleneParseArgs:
 
         try:
             with open(config_path, encoding="utf-8") as f:
-                config = yaml.safe_load(f)
+                config = yaml.load(f, Loader=_ConfigLoader)  # a SafeLoader
         except yaml.YAMLError as e:
             print(f"Scalene: invalid YAML in config file: {e}", file=sys.stderr)
             sys.exit(1)

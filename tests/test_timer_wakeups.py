@@ -150,6 +150,47 @@ def test_one_shot_timer_fires_once(tmp_path: Path, options: tuple) -> None:
     assert "calls: 1" in r.stdout.splitlines()
 
 
+TIMEOUTS = """
+    import signal, time
+
+    class Timeout(Exception):
+        pass
+
+    def handler(*_):
+        raise Timeout
+
+    # Not inside the `try` itself: on Python 3.13, an exception that a signal
+    # handler raises at a loop's jump back skips the `except` around the loop.
+    def work(end):
+        while time.perf_counter() < end:
+            sum(range(1000))
+
+    signal.signal(signal.SIGALRM, handler)
+    late = 0
+    for _ in range(6):
+        start = time.perf_counter()
+        signal.setitimer(signal.ITIMER_REAL, 0.1)
+        try:
+            work(start + 5)
+        except Timeout:
+            late += time.perf_counter() - start > 0.6
+    print(f"late: {late}")
+"""
+
+
+@pytest.mark.parametrize("options", [(), ("--cpu-only",)], ids=["memory", "cpu-only"])
+def test_timer_is_rearmed_when_the_handler_raises(
+    tmp_path: Path, options: tuple
+) -> None:
+    """The exception skipped re-arming Scalene's timer, so every timeout but the
+    first came with the one-second backup reload."""
+    r = _scalene(tmp_path, TIMEOUTS, *options)
+    assert r.returncode == 0, r.stderr
+    late = next(line for line in r.stdout.splitlines() if line.startswith("late: "))
+    # A busy machine may delay one or two; without the fix, five are late.
+    assert int(late.split()[1]) <= 2
+
+
 def test_signal_just_before_a_wait_is_not_lost(tmp_path: Path, helper: Path) -> None:
     r = _scalene(
         tmp_path,
@@ -195,7 +236,6 @@ def test_reload_is_not_another_sample(helper: Path) -> None:
         _signal.signal(signal.SIGALRM, old if old is not None else _signal.SIG_DFL)
     assert arrival is not None
     assert len(arrival[2]) == 1
-
 
 
 def test_reload_on_another_thread_is_not_another_sample(helper: Path) -> None:
@@ -252,6 +292,7 @@ def test_reload_on_another_thread_is_not_another_sample(helper: Path) -> None:
     # arrival, so only require that most iterations saw one.
     assert max(counts) <= 1, counts
     assert counts.count(1) >= len(counts) // 2, counts
+
 
 def test_wall_clock_timer_reloads_until_rearmed() -> None:
     from scalene.scalene_signal_manager import (
