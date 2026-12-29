@@ -89,9 +89,10 @@ class MacThreadSampler:
         self._alloc_sigq = alloc_sigq
         self._memcpy_sigq = memcpy_sigq
         self._stop_event.clear()
-        # Non-daemon so sampling continues for short-running programs even
-        # if the main thread finishes quickly; cleanup is via stop().
-        self._thread = threading.Thread(target=self._loop, daemon=False)
+        # Cleanup is via stop(), but this must be a daemon thread: a forked
+        # multiprocessing worker joins all non-daemon threads when it ends
+        # (threading._shutdown()), which is before Scalene calls stop().
+        self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
     def _loop(self) -> None:
