@@ -1,6 +1,5 @@
 import linecache
 import os
-import random
 import sys
 import tempfile
 from collections import OrderedDict, defaultdict
@@ -20,6 +19,7 @@ from scalene.scalene_json import ScaleneJSON
 from scalene.scalene_leak_analysis import ScaleneLeakAnalysis
 from scalene.scalene_statistics import Filename, LineNumber, ScaleneStatistics
 from scalene.syntaxline import SyntaxLine
+from scalene.timeline_reservoir import highest_per_slice
 
 
 class ScaleneOutput:
@@ -168,19 +168,16 @@ class ScaleneOutput:
             spark_str: str = ""
             # Scale the sparkline by the usage fraction.
             samples = obj["memory_samples"]
-            # Randomly downsample to ScaleneOutput.max_sparkline_len_line.
+            # Draw at most ScaleneOutput.max_sparkline_len_line values.
             if len(samples) > ScaleneOutput.max_sparkline_len_line:
-                random_samples = sorted(
-                    random.sample(samples, ScaleneOutput.max_sparkline_len_line)
+                values = highest_per_slice(
+                    samples, ScaleneOutput.max_sparkline_len_line
                 )
             else:
-                random_samples = samples
-            sparkline_samples = [
-                random_samples[i][1] * obj["n_usage_fraction"]
-                for i in range(len(random_samples))
-            ]
+                values = [item[1] for item in samples]
+            sparkline_samples = [value * obj["n_usage_fraction"] for value in values]
 
-            if random_samples:
+            if sparkline_samples:
                 _, _, spark_str = sparkline.generate(
                     sparkline_samples, 0, stats.memory_stats.max_footprint
                 )
@@ -319,15 +316,14 @@ class ScaleneOutput:
             samples = stats.memory_stats.memory_footprint_samples.reservoir
             if len(samples) > 0:
                 if len(samples) > ScaleneOutput.max_sparkline_len_file:
-                    random_samples = sorted(
-                        random.sample(samples, ScaleneOutput.max_sparkline_len_file)
+                    sparkline_samples = highest_per_slice(
+                        samples, ScaleneOutput.max_sparkline_len_file
                     )
                 else:
-                    random_samples = samples
-                sparkline_samples = [item[1] for item in random_samples]
+                    sparkline_samples = [item[1] for item in samples]
                 # Output a sparkline as a summary of memory usage over time.
                 _, _, spark_str = sparkline.generate(
-                    sparkline_samples[: ScaleneOutput.max_sparkline_len_file],
+                    sparkline_samples,
                     0,
                     stats.memory_stats.max_footprint,
                 )

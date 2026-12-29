@@ -579,7 +579,8 @@ export function makeSparkline(
           },
         },
         layer: [
-          { mark: "line" },
+          // Memory use holds its level until the next sample, so draw steps.
+          { mark: { type: "line", interpolate: "step-after" } },
           {
             transform: [{ filter: { param: "hover", empty: false } }],
             mark: "point",

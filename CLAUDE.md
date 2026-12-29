@@ -212,6 +212,15 @@ These modules monkey-patch standard library functions to capture profiling data 
 - **`adaptive.py`** - Adaptive sampling logic
 - **`time_info.py`** - Time measurement utilities
 - **`sorted_reservoir.py`** - Reservoir sampling for bounded-size sample collection
+  (per-line CPU sample times)
+- **`timeline_reservoir.py`** - Bounded-size memory timelines. Keeps the
+  lowest, highest and last point of each time slice, doubling the slice length
+  when there are too many. Don't sample a *curve* uniformly: a uniform
+  reservoir of allocation events drew a program with four 400 MB spikes at 23%
+  of its true peak, and turned a slow 252 MB rise and fall between two busy
+  phases into a flat line. The GUI draws it with `step-after` (sloped lines
+  between samples were wrong by up to 16% of the peak even with every event
+  kept), and the CLI sparklines show each slice's highest value
 
 ### GUI (`scalene/scalene-gui/`)
 

@@ -1,7 +1,6 @@
 import copy
 import linecache
 import math
-import random
 import re
 from collections import defaultdict
 from dataclasses import dataclass
@@ -22,6 +21,7 @@ from pydantic import (
 )
 
 from scalene.scalene_analysis import ScaleneAnalysis
+from scalene.scalene_config import MEMORY_FOOTPRINT_RESERVOIR_SIZE
 from scalene.scalene_leak_analysis import ScaleneLeakAnalysis
 from scalene.scalene_statistics import (
     CombinedStackKey,
@@ -33,6 +33,7 @@ from scalene.scalene_statistics import (
     StackStats,
 )
 from scalene.scalene_utility import _main_thread_id
+from scalene.timeline_reservoir import timeline_reservoir
 
 # Python `def` header regex shared between CPU- and memory-stack name
 # resolution. Captures the leading indent and the function name.
@@ -457,7 +458,7 @@ class ScaleneJSON:
     memory_granularity_fraction = 10
 
     # Maximum number of sparkline samples.
-    max_sparkline_samples = 100
+    max_sparkline_samples = MEMORY_FOOTPRINT_RESERVOIR_SIZE
 
     def __init__(self) -> None:
         # where we write profile info
@@ -479,10 +480,9 @@ class ScaleneJSON:
         if len(samples) <= self.max_sparkline_samples:
             return samples
 
-        new_samples = sorted(
-            random.sample(list(map(tuple, samples)), self.max_sparkline_samples)
-        )
-        return new_samples
+        compressed = timeline_reservoir(self.max_sparkline_samples)
+        compressed += samples
+        return compressed.reservoir
 
     # Profile output methods
     def output_profile_line(

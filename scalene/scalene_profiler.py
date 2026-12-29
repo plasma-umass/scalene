@@ -1405,8 +1405,10 @@ class Scalene:
         # only the current run.
         clear_intern_caches()
         Scalene.__stats.start_clock()
-        Scalene.enable_signals()
+        # Set before any signal can arrive: a memory sample timed from 0 would
+        # stretch the timeline's time slices to cover the time since boot.
         Scalene.__start_time = time.monotonic_ns()
+        Scalene.enable_signals()
 
         # Start neuron monitor if using Neuron accelerator
         if (
