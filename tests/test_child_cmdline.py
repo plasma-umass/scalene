@@ -211,6 +211,48 @@ def test_alias_omits_profile_all_when_parent_omits_it():
     assert "--profile-all" not in alias, f"alias body was: {alias!r}"
 
 
+def test_cpu_sampling_rate_propagated():
+    cmdline = Scalene._build_child_cmdline(_ns(cpu_sampling_rate=0.1), "", 1)
+    quote = '"' if sys.platform == "win32" else "'"
+    assert f"--cpu-sampling-rate={quote}0.1{quote}" in cmdline
+
+
+def test_child_uses_parent_cpu_sampling_rate():
+    """A Python subprocess must sample at the rate given to the parent, not
+    at the default one."""
+    with tempfile.TemporaryDirectory(prefix="scalene_rate_") as tmp:
+        tmp = pathlib.Path(tmp)
+        child = tmp / "child.py"
+        child.write_text(textwrap.dedent("""\
+            from scalene.scalene_profiler import Scalene
+
+            print("CHILD RATE", Scalene._Scalene__args.cpu_sampling_rate)
+        """))
+        script = tmp / "parent.py"
+        script.write_text(textwrap.dedent(f"""\
+            import subprocess
+            import sys
+
+            subprocess.run([sys.executable, {str(child)!r}], check=True)
+        """))
+        cmd = [
+            sys.executable,
+            "-m",
+            "scalene",
+            "run",
+            "--cpu-only",
+            "--cpu-sampling-rate=0.1",
+            "-o",
+            str(tmp / "profile.json"),
+            str(script),
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        assert "CHILD RATE 0.1" in proc.stdout, (
+            f"rc={proc.returncode}\nstdout={proc.stdout[-1000:]}\n"
+            f"stderr={proc.stderr[-2000:]}"
+        )
+
+
 def test_allocation_sampling_window_propagated():
     """Regression for #1153: the child must see the same allocation
     sampling window as the parent. Otherwise its setup_preload sees
