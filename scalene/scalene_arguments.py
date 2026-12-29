@@ -155,6 +155,7 @@ CHILD_PROPAGATED_ARGS: Tuple[ChildArgSpec, ...] = (
     ChildArgSpec("memory_leak_detector", "--no-memory-leak-detector", invert=True),
     ChildArgSpec("profile_only", "--profile-only", takes_value=True),
     ChildArgSpec("profile_exclude", "--profile-exclude", takes_value=True),
+    ChildArgSpec("cpu_sampling_rate", "--cpu-sampling-rate", takes_value=True),
     # Not scope-affecting, but must match the parent: the child's
     # setup_preload compares SCALENE_ALLOCATION_SAMPLING_WINDOW (inherited
     # from the parent) against its own args, and on mismatch re-execs
