@@ -38,8 +38,11 @@ def _caller_future_flags(frame: FrameType) -> int:
     return frame.f_code.co_flags & _FUTURE_FLAGS_MASK
 
 
-def _is_synthetic_filename(filename: str) -> bool:
+def _is_synthetic_filename(filename: Any) -> bool:
     """Check if a filename is a Python synthetic name like '<string>'."""
+    # compile() also accepts bytes and path-like filenames.
+    if not isinstance(filename, str):
+        return False
     return filename.startswith("<") and filename.endswith(">")
 
 
@@ -141,6 +144,8 @@ def replacement_exec(scalene: Scalene) -> None:  # noqa: ARG001
         caller_frame = sys._getframe(1)
 
         if isinstance(__source, str):
+            # eval() ignores leading spaces and tabs, compile() does not.
+            __source = __source.lstrip(" \t")
             virtual_filename = _make_virtual_filename("eval", caller_frame)
             _register_source_in_linecache(virtual_filename, __source)
             flags = _caller_future_flags(caller_frame)
@@ -167,7 +172,7 @@ def replacement_exec(scalene: Scalene) -> None:  # noqa: ARG001
 
     def compile_replacement(
         source: Any,
-        filename: str,
+        filename: Any,
         mode: str,
         flags: int = 0,
         dont_inherit: bool = False,
@@ -197,4 +202,4 @@ def replacement_exec(scalene: Scalene) -> None:  # noqa: ARG001
 
     builtins.exec = exec_replacement  # type: ignore[assignment]
     builtins.eval = eval_replacement  # type: ignore[assignment]
-    builtins.compile = compile_replacement  # type: ignore[assignment]
+    builtins.compile = compile_replacement

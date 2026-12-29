@@ -11,6 +11,7 @@ import warnings
 from typing import Dict
 
 import scalene
+from scalene.scalene_signals import die_from_sigterm
 
 
 def _is_free_threaded_build() -> bool:
@@ -163,6 +164,9 @@ class ScalenePreload:
                 return False
             except KeyboardInterrupt:
                 result.returncode = 0
+            if sys.platform != "win32" and result.returncode == -signal.SIGTERM:
+                # sys.exit(-15) would become status 241.
+                die_from_sigterm()
             if result.returncode < 0:
                 print(
                     "Scalene error: received signal",

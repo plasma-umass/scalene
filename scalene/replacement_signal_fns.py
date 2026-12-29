@@ -9,7 +9,7 @@ from scalene.scalene_profiler import Scalene
 @Scalene.shim
 def replacement_signal_fns(scalene: Scalene) -> None:
     scalene_signals = scalene.get_signals()
-    expected_handlers_map = {
+    expected_handlers_map: Dict[int, Any] = {
         scalene_signals.malloc_signal: scalene.malloc_signal_handler,
         scalene_signals.free_signal: scalene.free_signal_handler,
         scalene_signals.memcpy_signal: scalene.memcpy_signal_handler,
@@ -109,10 +109,8 @@ def replacement_signal_fns(scalene: Scalene) -> None:
         ):
             return handler
         # If trying to "reset" to a handler that we already set it to, ignore
-        if (
-            signal.Signals(signum) in expected_handlers_map
-            and expected_handlers_map[signal.Signals(signum)] is handler
-        ):
+        # (signum may be a real-time signal, which signal.Signals() rejects)
+        if signum in expected_handlers_map and expected_handlers_map[signum] is handler:
             return signal.SIG_IGN
 
         # Handle memory profiling signals (SIGPROF, SIGXCPU, SIGXFSZ) - allow co-existence
