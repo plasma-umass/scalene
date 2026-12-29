@@ -1115,16 +1115,22 @@ class Scalene:
                         should_raise,
                         remaining_time,
                     ) = Scalene.client_timer.yield_next_delay(elapsed)
-                    if should_raise:
-                        Scalene.__orig_raise_signal(signal.SIGUSR1)
-                    # NOTE-- 0 will only be returned if the 'seconds' have elapsed
-                    # and there is no interval
-                    to_wait: float
-                    if remaining_time > 0:
-                        to_wait = min(remaining_time, next_interval)
-                    else:
-                        to_wait = next_interval
-                    Scalene.__signal_manager.restart_timer(to_wait)
+                    try:
+                        if should_raise:
+                            Scalene.__orig_raise_signal(signal.SIGUSR1)
+                    finally:
+                        # The program's handler may raise (e.g. a timeout). The
+                        # timer must be armed even so, or nothing is sampled,
+                        # and the program's next timer is late, until the
+                        # one-second backup reload.
+                        # NOTE-- 0 will only be returned if the 'seconds' have elapsed
+                        # and there is no interval
+                        to_wait: float
+                        if remaining_time > 0:
+                            to_wait = min(remaining_time, next_interval)
+                        else:
+                            to_wait = next_interval
+                        Scalene.__signal_manager.restart_timer(to_wait)
                 else:
                     Scalene.__signal_manager.restart_timer(next_interval)
         finally:

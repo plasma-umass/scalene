@@ -699,6 +699,9 @@ cpu-percent-threshold: 5
 
 Load with: `scalene run -c scalene.yaml prog.py`
 
+YAML 1.1 reads an unquoted `on` or `off` as a boolean, even as a key;
+`_ConfigLoader` keeps keys as strings, so `off: true` works.
+
 ### Advanced Options
 
 Use `scalene run --help-advanced` to see all options including:
@@ -923,6 +926,10 @@ running during a blocking wait can hang a program waiting for its own alarm
   (`install_cpu_signal_hook()`). Blocking the signal meanwhile isn't enough:
   that covers only the calling thread, and `SIGALRM` can go to any other. A
   first tick chained to nothing left a one-second program with no samples.
+- **Arm the timer even if the program's handler raises.** Its handler runs
+  inside `cpu_signal_handler` (`raise_signal(SIGUSR1)`), so a timeout's
+  exception passes through it; the re-arm is in a `finally`. Without that,
+  repeated 0.1 s timeouts took 1 s each, and nothing was sampled meanwhile.
 - **C-handler re-arms must not look like handled ticks.** libscalene's
   EINTR-retry interposer (#1060, `eintr_retry.hpp`) retries a wait only if
   `setitimer` was called since it began, i.e. the Python handler ran. Timers
