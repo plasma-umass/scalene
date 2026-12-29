@@ -301,6 +301,7 @@ class Scalene:
 
     __last_cpu_interval = 0.0
     __in_cpu_signal_handler = False
+    __nested_cpu_signal = False
 
     def __init__(
         self,
@@ -969,14 +970,24 @@ class Scalene:
         outer call was still parsing it, until memory ran out. A nested call
         returns at once; the outer call re-arms the timer when it finishes,
         and the arrival stays pending for the next sample.
+
+        The nested signal may be the one the outer call just armed, if it
+        fires before that call returns. Then nothing is armed but the backup
+        reload, so arm the timer again.
         """
         if Scalene.__in_cpu_signal_handler:
+            Scalene.__nested_cpu_signal = True
             return
         Scalene.__in_cpu_signal_handler = True
         try:
             Scalene._cpu_signal_handler(signum, this_frame)
         finally:
             Scalene.__in_cpu_signal_handler = False
+            if Scalene.__nested_cpu_signal:
+                Scalene.__nested_cpu_signal = False
+                Scalene.__signal_manager.restart_timer(
+                    Scalene.__last_cpu_interval or Scalene.__args.cpu_sampling_rate
+                )
 
     @staticmethod
     def _cpu_signal_handler(
