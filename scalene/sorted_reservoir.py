@@ -38,16 +38,22 @@ class sorted_reservoir:
             # Reservoir not yet filled: just append item.
             self.reservoir_.append(item)
             self.count += 1
+            if self.count == self.k:
+                self._update_gap()
             return
         if self.gap > 0:
             # Still in the gap, just skip
             self.gap -= 1
             return
-        # Update the gap and randomly replace an old item in the reservoir with this one.
-        self.W = self.W * math.exp(math.log(random.random()) / self.k)
-        self.gap = int(math.floor(math.log(random.random()) / math.log(1 - self.W))) + 1
+        # Randomly replace an old item in the reservoir with this one.
         j = random.randint(0, self.k - 1)
         self.reservoir_[j] = item
+        self._update_gap()
+
+    def _update_gap(self: Self) -> None:
+        """Choose how many of the next items to skip (Li's Algorithm L)."""
+        self.W = self.W * math.exp(math.log(random.random()) / self.k)
+        self.gap = int(math.floor(math.log(random.random()) / math.log(1 - self.W)))
 
     def __len__(self: Self) -> int:
         """Return the number of items currently in the reservoir."""
