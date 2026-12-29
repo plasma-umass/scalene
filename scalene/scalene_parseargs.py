@@ -4,7 +4,7 @@ import os
 import re
 import sys
 from textwrap import dedent
-from typing import Any, Dict, List, NoReturn, Optional, Tuple, Union
+from typing import Any, Dict, List, NoReturn, Optional, Set, Tuple, Union
 
 import yaml
 from rich.text import Text as RichText
@@ -209,7 +209,7 @@ class ScaleneParseArgs:
     def _apply_config_to_args(
         args: argparse.Namespace,
         config: Dict[str, Any],
-        defaults: Optional[ScaleneArguments] = None,
+        typed: Set[str],
     ) -> None:
         """Apply configuration from a YAML file to parsed arguments.
 
@@ -218,10 +218,11 @@ class ScaleneParseArgs:
         Args:
             args: The argparse Namespace to update
             config: Dictionary of configuration options from YAML file
-            defaults: Default ScaleneArguments values to detect unset CLI options
+            typed: dest names of the options given on the command line
         """
-        if defaults is None:
-            defaults = ScaleneArguments()
+        # --cpu-only also rules out GPU and memory profiling from the config.
+        if "cpu" in typed:
+            typed = typed | {"gpu", "memory"}
 
         for key, value in config.items():
             # Map config key to argparse dest name
@@ -233,19 +234,14 @@ class ScaleneParseArgs:
                 )
                 continue
 
-            # Only apply if the argument wasn't explicitly set on command line
-            # For boolean flags stored as None (like cpu, gpu, memory), None means not set
-            current_value = getattr(args, dest, None)
-            default_value = getattr(defaults, dest, None)
+            # Command line wins, even when it repeats the default value.
+            if dest in typed:
+                continue
 
             # Handle special cases for boolean options
-            if dest == "cpu":
+            if dest in ("cpu", "gpu", "memory"):
                 # cpu-only: true in config means set cpu=True
-                if value is True and current_value is None:
-                    setattr(args, dest, True)
-            elif dest in ("gpu", "memory"):
-                # These are also stored as None when not set
-                if current_value is None and value is True:
+                if value is True:
                     setattr(args, dest, True)
             elif dest in ("on", "off"):
                 # Mutually exclusive booleans: only apply if neither flag was set on CLI
@@ -266,17 +262,10 @@ class ScaleneParseArgs:
                     setattr(args, dest, True)
             elif dest in ("stacks", "memory_leak_detector"):
                 # Boolean flags defaulting to True: allow config to set either way
-                # unless overridden on the CLI (e.g. --no-stacks)
-                if isinstance(value, bool) and current_value == default_value:
+                if isinstance(value, bool):
                     setattr(args, dest, value)
             else:
-                # For non-boolean options, apply config value if still at default
-                if (
-                    current_value is None
-                    or current_value == default_value
-                    or (dest == "outfile" and current_value == "scalene-profile.json")
-                ):
-                    setattr(args, dest, value)
+                setattr(args, dest, value)
 
     @staticmethod
     def clean_exit(code: object = 0) -> NoReturn:
@@ -1388,7 +1377,15 @@ keys:
                     run_parser.error(f"unrecognized arguments: {arg}")
             # Remove the 'command' attribute as it's not needed downstream
             delattr(args, "command")
-            return ScaleneParseArgs._finalize_args(args, left, defaults)
+            typed: Set[str] = set()
+            if args.config_file:
+                # Parse again with a marker as every default: whatever no
+                # longer holds the marker was typed on the command line.
+                unset = object()
+                run_parser.set_defaults(**dict.fromkeys(vars(args), unset))
+                reparsed = vars(main_parser.parse_known_args()[0])
+                typed = {k for k, v in reparsed.items() if v is not unset}
+            return ScaleneParseArgs._finalize_args(args, left, defaults, typed=typed)
 
         # If no subcommand was recognized, show help and exit
         main_parser.print_help(sys.stderr)
@@ -1400,13 +1397,14 @@ keys:
         left: List[str],
         defaults: ScaleneArguments,
         parser: Optional[argparse.ArgumentParser] = None,
+        typed: Optional[Set[str]] = None,
     ) -> Tuple[argparse.Namespace, List[str]]:
         """Finalize argument processing after parsing."""
         # Load config file if specified (before setting other defaults)
         # Config file values act as defaults - CLI args take precedence
         if hasattr(args, "config_file") and args.config_file:
             config = ScaleneParseArgs._load_config_file(args.config_file)
-            ScaleneParseArgs._apply_config_to_args(args, config, defaults)
+            ScaleneParseArgs._apply_config_to_args(args, config, typed or set())
 
         # Set defaults for attributes that may not be present
         # (removed from CLI but still needed internally)
