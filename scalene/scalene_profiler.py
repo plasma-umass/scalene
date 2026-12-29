@@ -2153,7 +2153,9 @@ class Scalene:
                         the_globals["__spec__"] = None
                         child_code: Any = ""
                         try:
-                            child_code = compile(code_to_exec, "-c", "exec")
+                            child_code = compile(
+                                code_to_exec, "-c", "exec", dont_inherit=True
+                            )
                         except SyntaxError:
                             traceback.print_exc()
                             sys.exit(1)
@@ -2171,7 +2173,11 @@ class Scalene:
                             sys.exit(1)
                     else:
                         try:
-                            exec(code_to_exec)
+                            exec(
+                                compile(
+                                    code_to_exec, "<string>", "exec", dont_inherit=True
+                                )
+                            )
                         except SyntaxError:
                             traceback.print_exc()
                             sys.exit(1)
@@ -2206,10 +2212,13 @@ class Scalene:
                     # Read in the code and compile it.
                     code: Any = ""
                     try:
+                        # Without dont_inherit, this file's `from __future__ import
+                        # annotations` would apply to the program as well.
                         code = compile(
                             prog_being_profiled.read(),
                             prog_name,
                             "exec",
+                            dont_inherit=True,
                         )
                     except SyntaxError:
                         traceback.print_exc()
