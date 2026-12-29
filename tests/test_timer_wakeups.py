@@ -159,14 +159,19 @@ TIMEOUTS = """
     def handler(*_):
         raise Timeout
 
+    # Not inside the `try` itself: on Python 3.13, an exception that a signal
+    # handler raises at a loop's jump back skips the `except` around the loop.
+    def work(end):
+        while time.perf_counter() < end:
+            sum(range(1000))
+
     signal.signal(signal.SIGALRM, handler)
     late = 0
     for _ in range(6):
         start = time.perf_counter()
         signal.setitimer(signal.ITIMER_REAL, 0.1)
         try:
-            while time.perf_counter() < start + 5:
-                sum(range(1000))
+            work(start + 5)
         except Timeout:
             late += time.perf_counter() - start > 0.6
     print(f"late: {late}")
