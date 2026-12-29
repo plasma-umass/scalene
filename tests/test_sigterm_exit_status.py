@@ -81,7 +81,7 @@ def test_terminated_program(tmp_path, option) -> None:
         """
         import os, signal, time
 
-        end = time.perf_counter() + 1
+        end = time.perf_counter() + 2
         while time.perf_counter() < end:
             sum(range(1000))
         os.kill(os.getpid(), signal.SIGTERM)
@@ -91,4 +91,5 @@ def test_terminated_program(tmp_path, option) -> None:
     )
     assert result.returncode == -signal.SIGTERM, result.stderr
     profile = json.loads((tmp_path / "profile.json").read_text())
-    assert any(f.endswith("program.py") for f in profile["files"])
+    files = profile.get("files", {})
+    assert any(f.endswith("program.py") for f in files), (profile, result.stderr)

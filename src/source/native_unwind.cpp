@@ -1104,30 +1104,23 @@ PyObject* install_cpu_signal_hook(PyObject* arg, bool force_restart) {
   sa.sa_sigaction = scalene_signal_unwinder;
   struct sigaction cur;
   int cur_flags = 0;
-  if (sigaction(sig, nullptr, &cur) == 0) {
+  int rc = sigaction(sig, nullptr, &cur);
+  if (rc == 0) {
     cur_flags = cur.sa_flags & (SA_ONSTACK | SA_RESTART);
   }
   sa.sa_flags = SA_SIGINFO | cur_flags | (force_restart ? SA_RESTART : 0);
   sigemptyset(&sa.sa_mask);
 
-  // Block the signal while we swap, so our handler can't fire mid-update of
-  // g_prev_action (which it reads to chain).
-  sigset_t blocked;
-  sigset_t prev_mask;
-  sigemptyset(&blocked);
-  sigaddset(&blocked, sig);
-  pthread_sigmask(SIG_BLOCK, &blocked, &prev_mask);
-
-  struct sigaction old;
-  int rc = sigaction(sig, &sa, &old);
-
-  // Avoid chaining-to-self: if a prior call already installed our handler,
+  // Save the handler we chain to *before* installing ours. Blocking the signal
+  // here isn't enough: that covers only this thread, and the timer's signal
+  // can go to any other. One that arrived in between was chained to nothing,
+  // so no sample was taken until the one-second backup reload.
+  // Avoid chaining to self: if a prior call already installed our handler,
   // keep the previous-previous as the chain target.
-  if (rc == 0 && old.sa_sigaction != scalene_signal_unwinder) {
-    g_prev_action[sig] = old;
+  if (rc == 0 && cur.sa_sigaction != scalene_signal_unwinder) {
+    g_prev_action[sig] = cur;
   }
-
-  pthread_sigmask(SIG_SETMASK, &prev_mask, nullptr);
+  if (rc == 0) rc = sigaction(sig, &sa, nullptr);
 
   if (rc != 0) {
     PyErr_SetFromErrno(PyExc_OSError);

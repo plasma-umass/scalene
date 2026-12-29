@@ -917,6 +917,12 @@ running during a blocking wait can hang a program waiting for its own alarm
   that guard, a torch profiler window that took seconds to stop and parse
   (`TorchProfiler.step()`) was interrupted by nested calls every 10 ms
   (each re-armed the timer), and CI's parity test ran out of memory.
+  The nested signal may be the one the outer call just armed, so the outer
+  call then re-arms the timer; otherwise nothing fires until the reload.
+- **Save the chained handler before installing the C handler**
+  (`install_cpu_signal_hook()`). Blocking the signal meanwhile isn't enough:
+  that covers only the calling thread, and `SIGALRM` can go to any other. A
+  first tick chained to nothing left a one-second program with no samples.
 - **C-handler re-arms must not look like handled ticks.** libscalene's
   EINTR-retry interposer (#1060, `eintr_retry.hpp`) retries a wait only if
   `setitimer` was called since it began, i.e. the Python handler ran. Timers
