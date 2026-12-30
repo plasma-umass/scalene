@@ -2,13 +2,18 @@
 process with nothing to report leaves its parent's profile alone."""
 
 import json
+import os
 import pathlib
+import signal
 import subprocess
 import sys
 import textwrap
+import types
 from typing import Any, Dict
 
 import pytest
+
+from scalene import scalene_utility
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="relies on Unix process handling"
@@ -118,3 +123,14 @@ subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3)"])
 burn(1)
 """
     line(profile(tmp_path, main, "--cpu-only", "--use-virtual-time"), "BURN")
+
+
+def test_patched_functions_work_after_globals_are_cleared(monkeypatch) -> None:
+    """At exit, Python can clear a module's globals before the last calls to
+    the os functions Scalene wraps (3.13t closing a worker's pipes)."""
+    module = types.ModuleType("fake_os")
+    module.getpid = os.getpid
+    scalene_utility.patch_module_functions_with_signal_blocking(module, signal.SIGALRM)
+    monkeypatch.setattr(scalene_utility, "signal", None)
+    monkeypatch.setattr(scalene_utility, "os", None)
+    assert module.getpid() == os.getpid()
