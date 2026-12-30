@@ -1159,7 +1159,9 @@ class Scalene:
             # when inside a child process to indicate that there are samples, but they weren't
             # turned into a JSON file because they'll later
             # be used by the parent process
-            if "is_child" in json_output:
+            # A child with no samples has nothing to say, and must not write
+            # an empty profile over its parent's.
+            if "is_child" in json_output or Scalene.__pid:
                 return True
             outfile = Scalene.__output.output_file
             if Scalene.__args.outfile:
@@ -2128,17 +2130,9 @@ class Scalene:
                     sys.argv = [sys.argv[0]] + sys.argv[2:]
                     if Scalene.__is_child:
                         # Child process launched by Scalene's redirect_python.
-                        # Multiprocessing spawn workers (spawn_main) use pipes
-                        # for all task/result communication. Enabling the CPU
-                        # profiling timer (ITIMER_VIRTUAL / SIGVTALRM) in these
-                        # workers causes the signal to fire during pipe I/O,
-                        # corrupting pickle data and producing UnpicklingError
-                        # or EOFError. Execute spawn workers without profiling.
-                        _is_spawn_worker = (
-                            "from multiprocessing" in code_to_exec
-                            and "spawn_main" in code_to_exec
-                        )
-                        if _is_spawn_worker:
+                        # Python's resource tracker is not the program's code,
+                        # and it can outlive the parent: don't profile it.
+                        if "from multiprocessing.resource_tracker" in code_to_exec:
                             try:
                                 exec(compile(code_to_exec, "-c", "exec"))
                             except SystemExit as se:
@@ -2147,7 +2141,8 @@ class Scalene:
                                 traceback.print_exc()
                                 sys.exit(1)
                             sys.exit(0)
-                        # Non-spawn child: profile the code.
+                        # Any other child, including multiprocessing's spawn
+                        # workers: profile the code.
                         # Set program path so _should_trace knows which files to profile.
                         if Scalene.__args.program_path:
                             Scalene.__program_path = Filename(
@@ -2169,6 +2164,9 @@ class Scalene:
                             sys.exit(1)
                         gc.collect()
                         profiler = Scalene(args, Filename("-c"))
+                        if Scalene.__args.memory:
+                            # Without this, libscalene records no allocations.
+                            Scalene._register_files_to_profile()
                         try:
                             exit_status = profiler.profile_code(
                                 child_code, the_locals, the_globals, left
