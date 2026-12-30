@@ -28,6 +28,7 @@ from scalene.scalene_config import (
     MEMORY_FOOTPRINT_RESERVOIR_SIZE,
 )
 from scalene.sorted_reservoir import sorted_reservoir
+from scalene.timeline_reservoir import timeline_reservoir
 
 Address = NewType("Address", str)
 Filename = NewType("Filename", str)
@@ -420,18 +421,17 @@ class MemoryStatistics:
         self.max_footprint_python_fraction: float = 0
         self.max_footprint_loc: tuple[Filename, LineNumber] | None = None
 
-        # Memory footprint samples (time, footprint), bounded via reservoir sampling
-        self.memory_footprint_samples: sorted_reservoir = sorted_reservoir(
-            MEMORY_FOOTPRINT_RESERVOIR_SIZE, key=lambda x: x[0]
+        # Memory footprint samples (time, footprint), bounded by keeping the
+        # lowest, highest and last in each time slice
+        self.memory_footprint_samples: timeline_reservoir = timeline_reservoir(
+            MEMORY_FOOTPRINT_RESERVOIR_SIZE
         )
 
         # Same, but per line
-        self.per_line_footprint_samples: dict[Any, dict[Any, sorted_reservoir]] = (
+        self.per_line_footprint_samples: dict[Any, dict[Any, timeline_reservoir]] = (
             defaultdict(
                 lambda: defaultdict(
-                    lambda: sorted_reservoir(
-                        MEMORY_FOOTPRINT_RESERVOIR_SIZE, key=lambda x: x[0]
-                    )
+                    lambda: timeline_reservoir(MEMORY_FOOTPRINT_RESERVOIR_SIZE)
                 )
             )
         )
