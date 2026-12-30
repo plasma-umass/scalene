@@ -1076,6 +1076,12 @@ def patch_module_functions_with_signal_blocking(
     # recursion when the os module itself is the one being patched.
     _getpid = os.getpid
     profiler_pid = _getpid()
+    # Likewise, don't look these up in this module's globals: Python can
+    # clear those at exit before the last calls (3.13t closing a spawn
+    # worker's pipes), which then failed without calling the function.
+    _pthread_sigmask = signal.pthread_sigmask
+    _SIG_BLOCK = signal.SIG_BLOCK
+    _SIG_SETMASK = signal.SIG_SETMASK
 
     def signal_blocking_wrapper(func: Union[BuiltinFunctionType, FunctionType]) -> Any:
         """Wrap a function to block the specified signal during its execution."""
@@ -1086,14 +1092,12 @@ def patch_module_functions_with_signal_blocking(
                 # In a child process — skip signal blocking.
                 return func(*args, **kwargs)
             # Block the specified signal temporarily
-            original_sigmask = signal.pthread_sigmask(
-                signal.SIG_BLOCK, [signal_to_block]
-            )
+            original_sigmask = _pthread_sigmask(_SIG_BLOCK, [signal_to_block])
             try:
                 return func(*args, **kwargs)
             finally:
                 # Restore original signal mask
-                signal.pthread_sigmask(signal.SIG_SETMASK, original_sigmask)
+                _pthread_sigmask(_SIG_SETMASK, original_sigmask)
 
         return wrapped
 

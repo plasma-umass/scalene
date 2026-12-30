@@ -191,6 +191,21 @@ python3 -m pytest tests/test_coverup_83.py -v
   broken: `max_footprint_mb == 0`, empty memory timeline, and 0 MB on every
   line, for a workload that reports tens of MB serially.
 
+### Child Python Processes
+
+Python processes a program starts go through an alias of `sys.executable`
+that runs `scalene run --pid=<parent> ... --- -c <code>`; they dump their
+stats for the parent to merge. That includes multiprocessing's "spawn"
+workers. (They ran unprofiled from February to December 2026, on the theory
+that the timer signal corrupted their pipes; thousands of transfers of up to
+2 MB under 1-2 ms sampling show no such thing.) Two rules:
+
+- **A child never writes the profile file**, even with no samples: it can
+  finish after its parent, and an empty `{}` then replaces the real profile
+  (it did, with the default output file name).
+- `multiprocessing.resource_tracker` runs unprofiled: it isn't the program's
+  code, and it outlives the parent.
+
 ### Replacement Modules (`replacement_*.py`)
 
 These modules monkey-patch standard library functions to capture profiling data during blocking operations:
