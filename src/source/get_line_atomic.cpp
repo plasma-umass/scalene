@@ -5,8 +5,10 @@
 
 #include <mutex>
 
+#include "sharedlock.hpp"
+
 // This uses Python's buffer interface to view a mmap buffer passed in,
-// which we assume has a layout of [ uint64_t | HL::SpinLock ].
+// which we assume has a layout of [ uint64_t | SharedLock ].
 //
 // We assume that the lock region has been fully initialized at this point,
 // since initialization occurs at the bootstrapping of the per-thread heap
@@ -32,9 +34,9 @@ struct BufferGuard {
 
 // Layout of the shared lock page (see SampleFile in samplefile.hpp):
 //
-//   [0, 8)                     uint64_t write position (end of valid data)
-//   [8, 8 + sizeof(SpinLock))  HL::SpinLock guarding the log
-//   [kGenerationOffset, +8)    uint64_t generation, bumped on every reset
+//   [0, 8)                       uint64_t write position (end of valid data)
+//   [8, 8 + sizeof(SharedLock))  SharedLock guarding the log
+//   [kGenerationOffset, +8)      uint64_t generation, bumped on every reset
 //
 // The page is created zero-filled by ftruncate, so the generation starts at
 // 0. Only this reader touches the generation; the native writer never does.
@@ -57,9 +59,9 @@ static PyObject* get_line_atomic(PyObject* self, PyObject* args) {
   lock_mmap.held = signal_mmap.held = result_bytearray.held =
       lastpos_buf.held = true;
 
-  using LockType = HL::SpinLock;
+  using LockType = SharedLock;
   static_assert(sizeof(uint64_t) + sizeof(LockType) <= kGenerationOffset,
-                "generation counter would overlap the spin lock");
+                "generation counter would overlap the lock");
   if (lock_mmap.view.len <
           static_cast<Py_ssize_t>(kGenerationOffset + sizeof(uint64_t)) ||
       lastpos_buf.view.len < static_cast<Py_ssize_t>(sizeof(uint64_t))) {
@@ -173,7 +175,7 @@ static PyObject* get_lines_atomic(PyObject* self, PyObject* args) {
     return NULL;
   lock_mmap.held = signal_mmap.held = out_buf.held = lastpos_buf.held = true;
 
-  using LockType = HL::SpinLock;
+  using LockType = SharedLock;
   if (lock_mmap.view.len <
           static_cast<Py_ssize_t>(kGenerationOffset + sizeof(uint64_t)) ||
       lastpos_buf.view.len < static_cast<Py_ssize_t>(2 * sizeof(uint64_t))) {

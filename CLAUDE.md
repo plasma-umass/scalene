@@ -285,6 +285,7 @@ C++ code for low-overhead memory allocation tracking:
 - **`memcpysampler.hpp`** - Intercepts `memcpy` to track copy volume
 - **`pywhere.hpp`** - Tracks Python file/line info for allocations
 - **`samplefile.hpp`** - File-based communication with Python
+- **`sharedlock.hpp`** - Lock for the sample logs, which forked children share; a waiter takes it over if its holder was killed (#551)
 - **`sampler.hpp`**, **`poissonsampler.hpp`**, **`thresholdsampler.hpp`** - Sampling strategies
 - **`scaleneheader.hpp`** - Common header definitions
 

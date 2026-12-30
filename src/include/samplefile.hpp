@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include "printf.h"
+#include "sharedlock.hpp"
 
 // Handles creation, deletion, and concurrency control
 // signal files in memory
@@ -105,9 +106,9 @@ class SampleFile {
 
     int amt_read = read(init_fd, buf, 3);
     if (amt_read != 0 && strcmp(buf, "q&") == 0) {
-      // If magic number is present, we know that a HL::SpinLock has already
+      // If magic number is present, we know that a SharedLock has already
       // been initialized
-      _spin_lock = (HL::SpinLock *)(((char *)_lastpos) + sizeof(uint64_t));
+      _lock = (SharedLock *)(((char *)_lastpos) + sizeof(uint64_t));
     } else {
       // tprintf::tprintf("@ SampleFile::SampleFile initializing\n",
       // (void*)_mmap);
@@ -117,7 +118,7 @@ class SampleFile {
         abort();
       }
       fsync(init_fd);
-      _spin_lock = new (((char *)_lastpos) + sizeof(uint64_t)) HL::SpinLock();
+      _lock = new (((char *)_lastpos) + sizeof(uint64_t)) SharedLock();
       *_lastpos = 0;
     }
 
@@ -137,7 +138,7 @@ class SampleFile {
     unlink(_init_filename);
   }
   void writeToFile(char *line) {  // , int is_malloc) {
-    _spin_lock->lock();
+    _lock->lock();
     // strncpy always writes exactly MAX_BUFSIZE bytes (it NUL-pads), so a
     // write needs that much room. Without this check a long enough run wrote
     // past the end of the mapping (SIGSEGV/SIGBUS, or silent corruption of
@@ -146,7 +147,7 @@ class SampleFile {
     // log only fills if the reader falls a whole log behind; until it catches
     // up we drop samples rather than crash.
     if (*_lastpos > static_cast<uint64_t>(MAX_FILE_SIZE - MAX_BUFSIZE)) {
-      _spin_lock->unlock();
+      _lock->unlock();
       warnFullOnce();
       return;
     }
@@ -162,7 +163,7 @@ class SampleFile {
     }
     // tprintf::tprintf("@ wrote @, lastpos=@\n", (void*)_mmap, line,
     // *_lastpos);
-    _spin_lock->unlock();
+    _lock->unlock();
   }
 
  private:
@@ -192,7 +193,7 @@ class SampleFile {
   char _init_filename[MAX_BUFSIZE];  // initializer filename
   char *_mmap;                       // address of first byte of log
   uint64_t *_lastpos;                // address of first byte of _lastpos
-  HL::SpinLock *_spin_lock;
+  SharedLock *_lock;
 };
 
 #endif // !_WIN32
