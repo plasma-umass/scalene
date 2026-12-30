@@ -254,9 +254,11 @@ class ScaleneParseArgs:
 
             # Handle special cases for boolean options
             if dest in ("cpu", "gpu", "memory"):
-                # cpu-only: true in config means set cpu=True
-                if value is True:
-                    setattr(args, dest, True)
+                # These default to None (unspecified); a config value
+                # counts as specifying them, including `false` to turn
+                # GPU/memory profiling off.
+                if isinstance(value, bool):
+                    setattr(args, dest, value)
             elif dest in ("on", "off"):
                 # Mutually exclusive booleans: only apply if neither flag was set on CLI
                 if (
@@ -1463,18 +1465,22 @@ keys:
             args.pid = 0
         left += args.unused_args
 
-        # If any of the individual profiling metrics were specified,
-        # disable the unspecified ones (set as None).
+        # If any of the individual profiling metrics were switched on,
+        # disable the unspecified ones (set as None). Metrics switched
+        # off explicitly (e.g. `gpu: false` in a config file) stay off,
+        # and the rest keep their defaults.
         if args.cpu or args.gpu or args.memory:
-            if not args.memory:
+            if args.memory is None:
                 args.memory = False
-            if not args.gpu:
+            if args.gpu is None:
                 args.gpu = False
         else:
-            # Nothing specified; use defaults.
-            args.cpu = defaults.cpu
-            args.gpu = defaults.gpu
-            args.memory = defaults.memory
+            if args.cpu is None:
+                args.cpu = defaults.cpu
+            if args.gpu is None:
+                args.gpu = defaults.gpu
+            if args.memory is None:
+                args.memory = defaults.memory
 
         args.cpu = True  # Always true
 

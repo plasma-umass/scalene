@@ -163,3 +163,23 @@ def test_other_boolean_keys_are_unknown_options(
     assert args.off is False
     assert args.stacks is False  # values are still booleans
     assert "unknown config option 'no'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "yaml_text,expected",
+    [
+        ("gpu: false", (True, False, True)),
+        ("memory: false", (True, True, False)),
+        ("gpu: false\nmemory: false", (True, False, False)),
+        ("gpu: true", (True, True, False)),
+        ("memory: true", (True, False, True)),
+    ],
+)
+def test_config_can_disable_gpu_and_memory(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    yaml_text: str,
+    expected: tuple,
+) -> None:
+    args = _parse_with_config(monkeypatch, tmp_path, yaml_text)
+    assert (args.cpu, args.gpu, args.memory) == expected
