@@ -2987,7 +2987,7 @@ async function display(prof: Profile): Promise<void> {
     charts.forEach((chart, index) => {
       if (chart) {
         (async () => {
-          await vegaEmbed(`#${prefix}${index}`, chart as object, { actions: false });
+          await vegaEmbed(`#${prefix}${index}`, chart as object, { actions: false, renderer: "canvas" });
         })();
       }
     });
@@ -3003,14 +3003,14 @@ async function display(prof: Profile): Promise<void> {
     for (let i = 0; i < nrt_bars.length; i++) {
       if (nrt_bars[i]) {
         (async () => {
-          await vegaEmbed(`#nrt_bar${i}`, nrt_bars[i] as object, { actions: false });
+          await vegaEmbed(`#nrt_bar${i}`, nrt_bars[i] as object, { actions: false, renderer: "canvas" });
         })();
       }
     }
     for (let i = 0; i < nc_bars.length; i++) {
       if (nc_bars[i]) {
         (async () => {
-          await vegaEmbed(`#nc_bar${i}`, nc_bars[i] as object, { actions: false });
+          await vegaEmbed(`#nc_bar${i}`, nc_bars[i] as object, { actions: false, renderer: "canvas" });
         })();
       }
     }

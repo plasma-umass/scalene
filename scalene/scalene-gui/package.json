@@ -1,20 +1,20 @@
 {
   "dependencies": {
-    "@aws-sdk/client-bedrock": "^3.687.0",
-    "buffer": "^6.0.3",
-    "@aws-sdk/client-bedrock-runtime": "^3.687.0",
-    "@aws-sdk/credential-provider-cognito-identity": "^3.687.0",
-    "@aws-sdk/credential-provider-web-identity": "^3.686.0",
+    "@aws-sdk/client-bedrock": "^3.1200.0",
+    "@aws-sdk/client-bedrock-runtime": "^3.1200.0",
+    "@aws-sdk/credential-provider-cognito-identity": "^3.973.5",
+    "@aws-sdk/credential-provider-web-identity": "^3.973.5",
     "@aws-sdk/protocol-http": "^3.374.0",
     "@aws-sdk/signature-v4": "^3.374.0",
-    "vega": "^5.30.0",
-    "vega-embed": "^6.28.0",
-    "vega-lite": "^5.21.0"
+    "buffer": "^6.0.3",
+    "vega": "^6.5.0",
+    "vega-embed": "^7.5.0",
+    "vega-lite": "^6.5.0"
   },
   "devDependencies": {
     "@types/node": "^20.10.0",
     "@types/prismjs": "^1.26.0",
-    "esbuild": "^0.24.0",
+    "esbuild": "^0.28.2",
     "typescript": "^5.3.3"
   },
   "scripts": {
