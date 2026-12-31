@@ -481,7 +481,9 @@ class Scalene:
                 return f'"{value}"'
             return f"'{value}'"
 
-        return " " + " ".join(Scalene._child_args(args, program_path, parent_pid, quote))
+        return " " + " ".join(
+            Scalene._child_args(args, program_path, parent_pid, quote)
+        )
 
     @staticmethod
     def _child_args(

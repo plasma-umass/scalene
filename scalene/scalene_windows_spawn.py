@@ -36,9 +36,7 @@ def profiled_command_line(command: list[str], scalene_args: list[str]) -> list[s
     """Make multiprocessing's `python [flags] -c code ...` run under Scalene."""
     # Popen puts each argument in quotes, so a final backslash would escape
     # the closing one.
-    escaped = [
-        arg + "\\" * (len(arg) - len(arg.rstrip("\\"))) for arg in scalene_args
-    ]
+    escaped = [arg + "\\" * (len(arg) - len(arg.rstrip("\\"))) for arg in scalene_args]
     code = command.index("-c")
     return command[:code] + ["-m", "scalene", "run", *escaped] + command[code:]
 
