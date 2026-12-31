@@ -339,3 +339,18 @@ def test_no_memory_leak_detector_flag_parses():
     finally:
         sys.argv = argv
     assert args.memory_leak_detector is False
+
+
+def test_windows_worker_command_line():
+    """On Windows, multiprocessing's own command runs under Scalene (and puts
+    each argument in quotes, which a final backslash would escape)."""
+    from scalene.scalene_windows_spawn import profiled_command_line
+
+    command = ["python.exe", "-X", "utf8", "-c", "spawn_main()", "--multiprocessing-fork"]
+    args = ["--cpu-only", "--program-path=C:\\", "--pid=42", "---"]
+    assert profiled_command_line(command, args) == [
+        "python.exe", "-X", "utf8",
+        "-m", "scalene", "run",
+        "--cpu-only", "--program-path=C:\\\\", "--pid=42", "---",
+        "-c", "spawn_main()", "--multiprocessing-fork",
+    ]

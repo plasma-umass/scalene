@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import pathlib
 import pickle
+import threading
 import time
 from collections import defaultdict
 from dataclasses import dataclass
@@ -869,8 +870,14 @@ class ScaleneStatistics:
 
         # Create a file in the Python alias directory with the relevant info.
         out_filename = os.path.join(dir_name, f"scalene{pid}-{str(os.getpid())}")
-        with open(out_filename, "wb") as out_file:
+        # Rename it when complete: a child can be killed while writing it. The
+        # temporary name doesn't match what merge_stats() reads.
+        partial = os.path.join(
+            dir_name, f"partial-{os.getpid()}-{threading.get_ident()}"
+        )
+        with open(partial, "wb") as out_file:
             cloudpickle.dump(payload, out_file)
+        os.replace(partial, out_filename)
 
     @staticmethod
     def increment_per_line_samples(

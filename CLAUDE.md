@@ -206,6 +206,18 @@ that the timer signal corrupted their pipes; thousands of transfers of up to
 - `multiprocessing.resource_tracker` runs unprofiled: it isn't the program's
   code, and it outlives the parent.
 
+**Windows** needs its own way in for multiprocessing
+(`scalene_windows_spawn.py`), whose handles must go to the very process that
+`CreateProcess()` starts: not a `.bat` alias, nor a venv's launcher. So it
+starts the real Python with `-m scalene run` added. `terminate()` there kills
+at once, so it first asks the worker to save its stats (a named event).
+`Pool.terminate()` also makes idle workers finish by themselves; only one of
+the worker's two threads may save, or the other ends the process midway (that
+lost a worker's data in 15 of 181 runs, and 0 of 181 since). Until December
+2026 the argument parser also dropped `--pid` on Windows, so no child's stats
+were ever merged there. `tests/test_spawn_worker_numbers.py` compares the
+profile with times the program measures itself.
+
 ### Replacement Modules (`replacement_*.py`)
 
 These modules monkey-patch standard library functions to capture profiling data during blocking operations:
@@ -480,7 +492,7 @@ sock.bind(("", port))
 ## CI/CD (`.github/workflows/`)
 
 - **`run-linters.yml`** - Runs mypy and ruff on Python 3.9-3.14
-- **`tests.yml`** - Runs pytest on Python 3.9-3.14
+- **`tests.yml`** - Runs pytest on Python 3.9-3.14 (Linux, macOS); on Windows, only the tests listed in `run-tests-windows`, including multiprocessing workers' numbers. The free-threaded jobs (`3.13t`, `3.14t`) pass even when tests fail: read their logs
 - **`build-wheels.yml`** - On every PR: isolated PEP 517 build (`python -m build`: sdist, then wheel from the sdist) on Linux, macOS, and Windows (Python 3.9 and 3.14); checks the sdist and wheel contents, then installs the wheel into a fresh venv and profiles a program with a pure-Python phase, a C-call phase, a numpy-operator phase and a `list +` phase (C code holding the GIL), requiring the first to be mostly Python and the others mostly native; a diagnostic step prints the runner's timer lateness and clock resolution
 - **`build-and-upload.yml`** - Build and publish to PyPI
 
