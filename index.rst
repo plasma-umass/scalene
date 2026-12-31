@@ -234,12 +234,12 @@ Web-based GUI
 Scalene has both a CLI and a web-based GUI `(demo
 here) <https://scalene-gui.github.io/scalene-gui/>`__.
 
-By default, once Scalene has profiled your program, it will open a tab
-in a web browser with an interactive user interface (all processing is
+Once Scalene has profiled your program, run ``scalene view`` to open a
+tab in a web browser with an interactive user interface (all processing is
 done locally). Hover over bars to see breakdowns of CPU and memory
 consumption, and click on underlined column headers to sort the columns.
-The generated file ``profile.html`` is self-contained and can be saved
-for later use.
+Use ``scalene view --standalone`` to generate a self-contained HTML file
+(``scalene-profile.html``) that can be saved for later use.
 
 |Scalene web GUI|
 
@@ -370,12 +370,12 @@ supports:
 Output
 ------
 
-If you include the ``--cli`` option, Scalene prints annotated source
-code for the program being profiled (as text, JSON (``--json``), or HTML
-(``--html``)) and any modules it uses in the same directory or
-subdirectories (you can optionally have it ``--profile-all`` and only
-include files with at least a ``--cpu-percent-threshold`` of time). Here
-is a snippet from ``pystone.py``.
+``scalene run`` saves the profile as JSON, and ``scalene view`` displays
+it as annotated source code for the program being profiled (as text
+(``--cli``), or HTML (``--html``)) and any modules it uses in the same
+directory or subdirectories (you can optionally have ``scalene run``
+``--profile-all`` and only include files with at least a
+``--cpu-percent-threshold`` of time). Here is a snippet from ``pystone.py``.
 
 .. figure::
    https://raw.githubusercontent.com/plasma-umass/scalene/master/docs/images/sample-profile-pystone.png
@@ -410,7 +410,7 @@ The following command runs Scalene on a provided example program.
 
 .. code:: console
 
-   scalene test/testme.py
+   scalene run test/testme.py
 
 .. raw:: html
 

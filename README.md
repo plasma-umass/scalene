@@ -203,7 +203,7 @@ def slow_function():
 
 Scalene has both a CLI and a web-based GUI [(demo here)](https://scalene-gui.github.io/scalene-gui/).
 
-By default, once Scalene has profiled your program, it will open a
+Once Scalene has profiled your program, run `scalene view` to open a
 tab in a web browser with an interactive user interface (all processing is done
 locally). Hover over bars to see breakdowns of CPU and memory
 consumption, and click on underlined column headers to sort the
@@ -340,10 +340,10 @@ Scalene has all of the following features, many of which only Scalene supports:
 
 ## Output
 
-If you include the `--cli` option, Scalene prints annotated source code for the program being profiled
-(as text, JSON (`--json`), or HTML (`--html`)) and any modules it
+`scalene run` saves the profile as JSON, and `scalene view` displays it as annotated source code for the program being profiled
+(as text (`--cli`), or HTML (`--html`)) and any modules it
 uses in the same directory or subdirectories (you can optionally have
-it `--profile-all` and only include files with at least a
+`scalene run` `--profile-all` and only include files with at least a
 `--cpu-percent-threshold` of time).  Here is a snippet from
 `pystone.py`.
 
@@ -364,7 +364,7 @@ it `--profile-all` and only include files with at least a
 The following command runs Scalene on a provided example program.
 
 ```console
-scalene test/testme.py
+scalene run test/testme.py
 ```
 
 <details>
