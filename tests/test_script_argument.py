@@ -43,3 +43,10 @@ def test_first_py_file_is_the_program(scripts):
 @pytest.mark.parametrize("interpreter", ["python", sys.executable])
 def test_interpreter_before_the_program_is_skipped(scripts, interpreter):
     assert run(scripts, interpreter, "prog.py") == ["ran prog.py with ['prog.py']"]
+
+
+@pytest.mark.parametrize("name", ["python", "python3", "python3.14t", "python.bat"])
+def test_interpreter_that_is_a_script_is_skipped(scripts, name):
+    shim = scripts / name
+    shim.write_text('#!/bin/sh\nexec pyenv exec "$(basename "$0")" "$@"\n')
+    assert run(scripts, str(shim), "prog.py") == ["ran prog.py with ['prog.py']"]

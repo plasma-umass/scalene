@@ -1959,8 +1959,11 @@ class Scalene:
 
     @staticmethod
     def _is_script(path: str) -> bool:
-        """Whether path is an existing file that is not a binary, like an
-        interpreter given in front of the program (`python prog.py`)."""
+        """Whether path is an existing file that is not an interpreter given in
+        front of the program (`python prog.py`). Those are binaries, or scripts
+        named like one (pyenv's shims)."""
+        if re.fullmatch(r"python[\d.]*t?(\.(exe|bat))?", os.path.basename(path)):
+            return False
         try:
             with open(os.path.expanduser(path), "rb") as f:
                 return b"\0" not in f.read(1024)
