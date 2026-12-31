@@ -256,7 +256,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: [ '3.11', '3.13' ]
+        python: [ '3.9', '3.11', '3.13', '3.14' ]
 
     steps:
     - uses: actions/checkout@v7
@@ -284,3 +284,8 @@ jobs:
 
     - name: Run Windows profiling test
       run: python -m pytest tests/test_eintr_retry.py -v
+
+    # Workers' times and memory are in the profile, and their times match
+    # what the program measures itself.
+    - name: Check multiprocessing workers' numbers
+      run: python -m pytest tests/test_spawn_worker_numbers.py tests/test_spawn_workers_profiled.py tests/test_child_cmdline.py -v

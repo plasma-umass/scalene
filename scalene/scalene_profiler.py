@@ -141,6 +141,10 @@ from scalene.scalene_utility import (
     signal_all_threads,
     unregister_thread_from_sampling,
 )
+from scalene.scalene_windows_spawn import (
+    profile_spawned_workers,
+    save_when_terminated,
+)
 from scalene.time_info import TimeInfo, get_times
 
 console = Console(style="white on blue")
@@ -297,6 +301,9 @@ class Scalene:
     __orig_raise_signal = signal.raise_signal
     __lifecycle_disabled = False
 
+    # Called when the profiled code has ended (see scalene_windows_spawn.py).
+    __before_final_stop: Callable[[], None] = staticmethod(lambda: None)
+
     __orig_kill = os.kill
 
     __last_cpu_interval = 0.0
@@ -425,6 +432,13 @@ class Scalene:
             cmdline = Scalene._build_child_cmdline(
                 Scalene.__args, Scalene.__program_path, os.getpid()
             )
+            if sys.platform == "win32":
+                # Before redirect_python() changes sys.executable.
+                profile_spawned_workers(
+                    Scalene._child_args(
+                        Scalene.__args, Scalene.__program_path, os.getpid()
+                    )
+                )
             # Build the commands to pass along other arguments
             environ = ScalenePreload.get_preload_environ(Scalene.__args)
             if sys.platform == "win32":
@@ -460,7 +474,25 @@ class Scalene:
     def _build_child_cmdline(
         args: argparse.Namespace, program_path: str, parent_pid: int
     ) -> str:
-        """Build the Scalene command-line to embed in the python alias script.
+        """Build the Scalene command-line to embed in the python alias script."""
+
+        def quote(value: str) -> str:
+            if sys.platform == "win32":
+                return f'"{value}"'
+            return f"'{value}'"
+
+        return " " + " ".join(
+            Scalene._child_args(args, program_path, parent_pid, quote)
+        )
+
+    @staticmethod
+    def _child_args(
+        args: argparse.Namespace,
+        program_path: str,
+        parent_pid: int,
+        quote: Callable[[str], str] = str,
+    ) -> list[str]:
+        """Scalene's arguments for profiling a child process.
 
         The python alias wraps subprocess invocations of Python so that
         child processes (e.g. pytest-xdist workers, multiprocessing pools)
@@ -472,12 +504,6 @@ class Scalene:
         scalene_arguments.CHILD_PROPAGATED_ARGS — add entries there for new
         scope-affecting flags rather than editing this method.
         """
-
-        def quote(value: str) -> str:
-            if sys.platform == "win32":
-                return f'"{value}"'
-            return f"'{value}'"
-
         parts = []
         for spec in CHILD_PROPAGATED_ARGS:
             value = getattr(args, spec.attr, None)
@@ -503,8 +529,7 @@ class Scalene:
 
         if program_path:
             parts.append(f"--program-path={quote(str(program_path))}")
-        parts.append(f"--pid={parent_pid} ---")
-        return " " + " ".join(parts)
+        return [*parts, f"--pid={parent_pid}", "---"]
 
     if sys.platform != "win32":
         __orig_setitimer = signal.setitimer
@@ -706,6 +731,12 @@ class Scalene:
         Scalene.stop()
         Scalene.output_profile()
         die_from_sigterm()
+
+    @staticmethod
+    def _save_child_stats() -> None:
+        """Save a child's statistics for its parent to merge."""
+        Scalene.stop()
+        Scalene.output_profile()
 
     @staticmethod
     def malloc_signal_handler(
@@ -1706,6 +1737,7 @@ class Scalene:
             exit_status = 1
 
         finally:
+            Scalene.__before_final_stop()
             self.stop()
             # Stop all library profilers and merge timing data into statistics
             Scalene.__library_profilers.stop_all()
@@ -2167,6 +2199,10 @@ class Scalene:
                         if Scalene.__args.memory:
                             # Without this, libscalene records no allocations.
                             Scalene._register_files_to_profile()
+                        if sys.platform == "win32":
+                            Scalene.__before_final_stop = save_when_terminated(
+                                Scalene._save_child_stats
+                            )
                         try:
                             exit_status = profiler.profile_code(
                                 child_code, the_locals, the_globals, left

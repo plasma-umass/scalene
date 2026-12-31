@@ -1457,10 +1457,6 @@ keys:
                 )
                 sys.exit(1)
 
-        # On Windows, pid-based external control uses named events (not signals),
-        # so clear pid here — it's only relevant for profile.py invocations.
-        if sys.platform == "win32":
-            args.pid = 0
         left += args.unused_args
 
         # If any of the individual profiling metrics were specified,

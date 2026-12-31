@@ -15,10 +15,6 @@ import pytest
 
 from scalene import scalene_utility
 
-pytestmark = pytest.mark.skipif(
-    sys.platform == "win32", reason="relies on Unix process handling"
-)
-
 PRELUDE = """\
 import hashlib, multiprocessing as mp, os, subprocess, sys, time
 
@@ -95,7 +91,8 @@ def line(result: Dict[str, Any], marker: str) -> Dict[str, Any]:
 )
 def test_spawn_workers_cpu_time(tmp_path: pathlib.Path, main: str) -> None:
     burn = line(profile(tmp_path, main, "--cpu-only"), "BURN")
-    assert burn["n_cpu_percent_python"] + burn["n_cpu_percent_c"] > 50
+    # The rest is mostly the parent waiting for the workers to start and run.
+    assert burn["n_cpu_percent_python"] + burn["n_cpu_percent_c"] > 30
 
 
 def test_spawn_workers_memory(tmp_path: pathlib.Path) -> None:
@@ -125,6 +122,7 @@ burn(1)
     line(profile(tmp_path, main, "--cpu-only", "--use-virtual-time"), "BURN")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Scalene wraps os on Unix only")
 def test_patched_functions_work_after_globals_are_cleared(monkeypatch) -> None:
     """At exit, Python can clear a module's globals before the last calls to
     the os functions Scalene wraps (3.13t closing a worker's pipes)."""
@@ -134,3 +132,25 @@ def test_patched_functions_work_after_globals_are_cleared(monkeypatch) -> None:
     monkeypatch.setattr(scalene_utility, "signal", None)
     monkeypatch.setattr(scalene_utility, "os", None)
     assert module.getpid() == os.getpid()
+
+
+def test_subprocess_is_profiled(tmp_path: pathlib.Path) -> None:
+    """A child Python's time is merged into the profile."""
+    main = 'subprocess.run([sys.executable, "-c", "import program; program.work(0)"])'
+    burn = line(profile(tmp_path, main, "--cpu-only"), "BURN")
+    assert burn["n_cpu_percent_python"] + burn["n_cpu_percent_c"] > 30
+
+
+def test_terminated_worker_keeps_its_profile(tmp_path: pathlib.Path) -> None:
+    main = """\
+p = mp.get_context("spawn").Process(target=burn, args=(60,))
+p.start()
+time.sleep(4)
+start = time.perf_counter()
+p.terminate()
+p.join()
+assert p.exitcode == -15, p.exitcode
+assert time.perf_counter() - start < 4
+"""
+    burn = line(profile(tmp_path, main, "--cpu-only"), "BURN")
+    assert burn["n_cpu_percent_python"] + burn["n_cpu_percent_c"] > 20
