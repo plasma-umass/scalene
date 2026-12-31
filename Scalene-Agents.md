@@ -3,7 +3,7 @@
 ## Basic Usage
 
 ```bash
-python3 -m scalene --cli --json --outfile profile.json script.py
+python3 -m scalene run --outfile profile.json script.py
 ```
 
 ## Understanding Python vs C (Native) Time
