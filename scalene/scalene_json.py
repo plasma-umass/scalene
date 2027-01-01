@@ -460,6 +460,22 @@ class ScaleneJSON:
     # Maximum number of sparkline samples.
     max_sparkline_samples = MEMORY_FOOTPRINT_RESERVOIR_SIZE
 
+    # Non-metric metadata keys on each line entry that must be ignored when
+    # checking whether a line has profiling activity under reduced_profile=True.
+    _reduced_profile_non_metric_keys = frozenset(
+        {
+            "line",
+            "lineno",
+            "start_region_line",
+            "end_region_line",
+            "start_outermost_loop",
+            "end_outermost_loop",
+            "start_function_line",
+            "end_function_line",
+            "is_coroutine",
+        }
+    )
+
     def __init__(self) -> None:
         # where we write profile info
         self.output_file = ""
@@ -1373,13 +1389,14 @@ class ScaleneJSON:
                     print("Warning: JSON failed validation:")
                     print(e)
 
-                # When reduced-profile set, only output if the payload for the line is non-zero.
-                if reduced_profile:
-                    profile_line_copy = copy.copy(profile_line)
-                    del profile_line_copy["line"]
-                    del profile_line_copy["lineno"]
-                    if not any(profile_line_copy.values()):
-                        continue
+                # When reduced-profile set, only output if the line has any
+                # non-zero profiling metrics (ignoring source/region/static metadata).
+                if reduced_profile and not any(
+                    v
+                    for k, v in profile_line.items()
+                    if k not in self._reduced_profile_non_metric_keys
+                ):
+                    continue
                 output["files"][fname_print]["lines"].append(profile_line)
 
             fn_stats = stats.build_function_stats(fname)
