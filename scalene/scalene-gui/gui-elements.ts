@@ -93,7 +93,7 @@ export function makeBar(
   const widthThreshold1 = 20;
   const widthThreshold2 = 10;
   return {
-    $schema: "https://vega.github.io/schema/vega-lite/v5.json",
+    $schema: "https://vega.github.io/schema/vega-lite/v6.json",
     config: {
       view: {
         stroke: "transparent",
@@ -193,7 +193,7 @@ export function makeAwaitPie(
   startAngle: number = 0
 ): object {
   return {
-    $schema: "https://vega.github.io/schema/vega-lite/v5.json",
+    $schema: "https://vega.github.io/schema/vega-lite/v6.json",
     config: {
       view: {
         stroke: "transparent",
@@ -249,7 +249,7 @@ export function makeGPUPie(
   startAngle: number = 0
 ): object {
   return {
-    $schema: "https://vega.github.io/schema/vega-lite/v5.json",
+    $schema: "https://vega.github.io/schema/vega-lite/v6.json",
     config: {
       view: {
         stroke: "transparent",
@@ -304,7 +304,7 @@ export function makeGPUBar(
   params: ChartParams
 ): object {
   return {
-    $schema: "https://vega.github.io/schema/vega-lite/v5.json",
+    $schema: "https://vega.github.io/schema/vega-lite/v6.json",
     config: {
       view: {
         stroke: "transparent",
@@ -374,7 +374,7 @@ export function makeMemoryPie(
   params: { width: number }
 ): object {
   return {
-    $schema: "https://vega.github.io/schema/vega-lite/v5.json",
+    $schema: "https://vega.github.io/schema/vega-lite/v6.json",
     width: params.width,
     height: 20,
     padding: 0,
@@ -422,7 +422,7 @@ export function makeMemoryBar(
   const totalNum = typeof total === "string" ? parseFloat(total) : total;
 
   return {
-    $schema: "https://vega.github.io/schema/vega-lite/v5.json",
+    $schema: "https://vega.github.io/schema/vega-lite/v6.json",
     config: {
       view: {
         stroke: "transparent",
@@ -529,7 +529,7 @@ export function makeSparkline(
   }
 
   return {
-    $schema: "https://vega.github.io/schema/vega-lite/v5.json",
+    $schema: "https://vega.github.io/schema/vega-lite/v6.json",
     data: { values: values },
     width: params.width,
     height: height,
@@ -632,7 +632,7 @@ export function makeNRTBar(
     "]";
 
   return {
-    $schema: "https://vega.github.io/schema/vega-lite/v5.json",
+    $schema: "https://vega.github.io/schema/vega-lite/v6.json",
     config: {
       view: {
         stroke: "transparent",
@@ -712,7 +712,7 @@ export function makeNCNRTPie(
   const nrt_proportion = (nrt_time_ms / total_time) * 100;
 
   return {
-    $schema: "https://vega.github.io/schema/vega-lite/v5.json",
+    $schema: "https://vega.github.io/schema/vega-lite/v6.json",
     config: {
       view: {
         stroke: "transparent",
@@ -788,7 +788,7 @@ export function makeNCTimeBar(
     "]";
 
   return {
-    $schema: "https://vega.github.io/schema/vega-lite/v5.json",
+    $schema: "https://vega.github.io/schema/vega-lite/v6.json",
     config: {
       view: {
         stroke: "transparent",
@@ -875,7 +875,7 @@ export function makeTotalNeuronBar(
   const tooltipText = `${label}: ${time_percent.toFixed(1)}% of elapsed time [${time_consumed_str(total_time_ms)}]`;
 
   return {
-    $schema: "https://vega.github.io/schema/vega-lite/v5.json",
+    $schema: "https://vega.github.io/schema/vega-lite/v6.json",
     config: {
       view: {
         stroke: "transparent",
