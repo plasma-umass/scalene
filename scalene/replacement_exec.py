@@ -38,6 +38,24 @@ def _caller_future_flags(frame: FrameType) -> int:
     return frame.f_code.co_flags & _FUTURE_FLAGS_MASK
 
 
+# On Python 3.13+, a function's f_locals is a proxy for its variables (PEP 667).
+_FRAME_LOCALS_PROXY: Any = (
+    type((lambda: sys._getframe().f_locals)()) if sys.version_info >= (3, 13) else ()
+)
+
+
+def _caller_locals(frame: FrameType) -> Any:
+    """Return what locals() returns in the given frame.
+
+    This is the namespace that exec() and eval() use by default. Writing to
+    the proxy would change the caller's variables, so copy it as locals() does.
+    """
+    f_locals = frame.f_locals
+    if isinstance(f_locals, _FRAME_LOCALS_PROXY):
+        return dict(f_locals)
+    return f_locals
+
+
 def _is_synthetic_filename(filename: Any) -> bool:
     """Check if a filename is a Python synthetic name like '<string>'."""
     # compile() also accepts bytes and path-like filenames.
@@ -117,7 +135,7 @@ def replacement_exec(scalene: Scalene) -> None:  # noqa: ARG001
         if globals is None:
             globals = caller_frame.f_globals
             if locals is None:
-                locals = caller_frame.f_locals
+                locals = _caller_locals(caller_frame)
 
         if locals is None:
             orig_exec(__source, globals, **kwargs)
@@ -163,7 +181,7 @@ def replacement_exec(scalene: Scalene) -> None:  # noqa: ARG001
         if globals is None:
             globals = caller_frame.f_globals
             if locals is None:
-                locals = caller_frame.f_locals
+                locals = _caller_locals(caller_frame)
 
         if locals is None:
             return orig_eval(__source, globals)

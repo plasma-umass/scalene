@@ -36,6 +36,37 @@ CASES = {
         """,
         "1",
     ),
+    # exec() and eval() leave the variables of the calling function alone.
+    "exec_eval_keep_caller_variables": (
+        """
+        def f():
+            x = 1
+            exec("x = 2")
+            return x, eval("(x := 3)"), x
+
+        def g():
+            try:
+                raise KeyError("a")
+            except KeyError as e:
+                exec("try: 1 / 0\\nexcept ZeroDivisionError as e: pass")
+                return repr(e)
+
+        print(f(), g())
+        """,
+        "(1, 3, 1) KeyError('a')",
+    ),
+    # A module's or class's variables can still be set.
+    "exec_sets_module_and_class_variables": (
+        """
+        exec("x = 1")
+
+        class C:
+            exec("y = 2")
+
+        print(x, C.y)
+        """,
+        "1 2",
+    ),
     "process_join_none": (
         """
         import multiprocessing
