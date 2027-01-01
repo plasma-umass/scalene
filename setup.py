@@ -463,8 +463,14 @@ class BuildExtCommand(setuptools.command.build_ext.build_ext):
 
 get_line_atomic = Extension(
     "scalene.get_line_atomic",
-    include_dirs=[".", "vendor/Heap-Layers", "vendor/Heap-Layers/utility"],
+    include_dirs=[
+        ".",
+        "src/include",
+        "vendor/Heap-Layers",
+        "vendor/Heap-Layers/utility",
+    ],
     sources=["src/source/get_line_atomic.cpp"],
+    depends=["src/include/sharedlock.hpp"],
     extra_compile_args=extra_compile_args(),
     extra_link_args=get_extra_link_args(),
     # Limited API has issues on Windows, and free-threaded builds don't support
