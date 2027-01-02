@@ -833,6 +833,13 @@ CPython checks for signals after almost every bytecode, so with 0.2 ms the
 last 0.2 ms of each short numpy operator counted as Python (3.9 reported
 numpy loops as half Python).
 
+Windows updates a process's CPU time (`os.times()`, `process_time()`) only
+every 15.6 ms, longer than the sampling interval, so one sample's CPU time
+means little: it is 0 or more than the wall time. Judging each sample alone
+reported half of a pure-Python loop as system time and gave it 25.6% of a
+run where an equally long loop of C calls got 21.0%. `CoarseCPUClock`
+(`scalene_cpu_profiler.py`) carries the difference from sample to sample.
+
 Don't use `Py_AddPendingCall()` for this: before 3.12, a call added from a
 non-Python thread doesn't wake the main thread (the eval breaker is
 computed for the calling thread), so it waits until something else does.

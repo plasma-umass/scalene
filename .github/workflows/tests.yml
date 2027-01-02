@@ -285,6 +285,10 @@ jobs:
     - name: Run Windows profiling test
       run: python -m pytest tests/test_eintr_retry.py -v
 
+    # Windows' CPU clock is coarser than the sampling interval.
+    - name: Check that busy Python code isn't reported as system time
+      run: python -m pytest tests/test_coarse_cpu_clock.py -v
+
     # Workers' times and memory are in the profile, and their times match
     # what the program measures itself.
     - name: Check multiprocessing workers' numbers

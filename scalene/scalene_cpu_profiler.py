@@ -43,6 +43,48 @@ if TYPE_CHECKING:
 # operator samples vs 18% of them below 0.2 ms.
 NATIVE_DEFERRAL_THRESHOLD = 0.00005 if sys.platform == "win32" else 0.0002
 
+# How far apart the updates of the process's CPU time are (0: read exactly).
+# Windows advances it only at its scheduler tick, 64 times a second.
+CPU_CLOCK_TICK = 1 / 64 if sys.platform == "win32" else 0.0
+
+
+class CoarseCPUClock:
+    """Corrects samples for a CPU clock that advances in ticks.
+
+    Samples are ~10 ms apart, so with a 15.6 ms tick the CPU time of a busy
+    process grows by nothing in some samples and by more than the wall time
+    in others. Looking at each sample alone, half of a pure-Python loop's
+    time was reported as system time, and it got a fifth more time than an
+    equally long loop of C calls (whose samples are longer). So carry what
+    one sample leaves over, up to a tick, to the next.
+    """
+
+    def __init__(self, tick: float) -> None:
+        self._tick = tick
+        # User time not yet matched with wall time. It starts full: samples
+        # can come before the first tick.
+        self._unused_user = tick
+        # Time charged to samples that the clock hasn't shown yet.
+        self._ahead = 0.0
+
+    def user_time(self, user: float, wallclock: float) -> float:
+        """The user time to compare with a sample's wall time."""
+        if not self._tick:
+            return user
+        available = user + self._unused_user
+        used = min(available, wallclock)
+        self._unused_user = min(available - used, self._tick)
+        return used
+
+    def cpu_time(self, cpu: float, interval: float) -> float:
+        """The CPU time to charge to a sample: what the clock shows, but at
+        least the sampling interval."""
+        if not self._tick:
+            return max(cpu, interval)
+        charged = max(cpu - self._ahead, interval)
+        self._ahead = min(max(self._ahead + charged - cpu, 0.0), self._tick)
+        return charged
+
 
 class ScaleneCPUProfiler:
     """Handles CPU profiling sample processing."""
@@ -82,6 +124,7 @@ class ScaleneCPUProfiler:
         self._arrival_cpu_time = 0.0
         self._arrival_count = 0
         self._arrival_unallocated = 0.0
+        self._cpu_clock = CoarseCPUClock(CPU_CLOCK_TICK)
 
     def process_cpu_sample(
         self,
@@ -143,6 +186,9 @@ class ScaleneCPUProfiler:
         # Clamp to [0, 1]: measurement noise between user and wallclock
         # accounting can push the ratio slightly above 1.0 on multi-core systems.
         core_utilization = min(cpu_utilization / self._available_cpus, 1.0)
+        if CPU_CLOCK_TICK and elapsed.wallclock != 0:
+            user = self._cpu_clock.user_time(elapsed.user, elapsed.wallclock)
+            cpu_utilization = user / elapsed.wallclock
         if cpu_utilization > 1.0:
             cpu_utilization = 1.0
             elapsed.wallclock = elapsed.user
@@ -167,8 +213,8 @@ class ScaleneCPUProfiler:
         # if we're at a CALL instruction (just returned from C), we attribute
         # ALL time to native since the signal was likely deferred during the call.
         python_time = last_cpu_interval
-        c_time = max(elapsed.virtual - python_time, 0)
-        total_time = python_time + c_time
+        total_time = self._cpu_clock.cpu_time(elapsed.virtual, last_cpu_interval)
+        c_time = total_time - python_time
         if signal_deferral is not None and not self._thread_sampled:
             # Signal path with an arrival timestamp. Classify the whole
             # sample by what was running when the signal arrived: native if
