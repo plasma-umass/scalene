@@ -2,6 +2,7 @@ import copy
 import linecache
 import math
 import re
+import tokenize
 from collections import defaultdict
 from dataclasses import dataclass
 from enum import Enum
@@ -1288,7 +1289,7 @@ class ScaleneJSON:
             full_fname = fname
             code_lines = None
             try:
-                with open(full_fname, encoding="utf-8") as source_file:
+                with tokenize.open(full_fname) as source_file:
                     code_lines = source_file.readlines()
             except (FileNotFoundError, OSError):
                 # For exec'd code, the source may be in linecache
@@ -1296,6 +1297,9 @@ class ScaleneJSON:
                 cached_lines = linecache.getlines(fname)
                 if cached_lines:
                     code_lines = cached_lines
+            except (SyntaxError, UnicodeDecodeError):
+                # The file is not Python source, or Python could not have run it.
+                continue
             if code_lines is None:
                 continue
             # Find all enclosing regions (loops or function defs) for each line of code.
